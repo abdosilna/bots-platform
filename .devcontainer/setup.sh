@@ -58,3 +58,9 @@ if ! curl -sf -m 3 http://127.0.0.1:4000/api/health >/dev/null 2>&1; then
 fi
 
 curl -sf -m 5 http://127.0.0.1:4000/api/health && echo " app is up"
+echo
+echo "Port 4000 is forwarded privately. When you want to open the app from your phone,"
+echo "make that one port public on purpose:"
+echo "  gh codespace ports visibility 4000:public -c \"$CODESPACE_NAME\""
+echo "The URL is https://$CODESPACE_NAME-4000.app.github.dev"
+echo "This codespace stops after 30 minutes idle and in any case after 12 hours."
