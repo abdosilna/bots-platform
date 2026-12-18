@@ -1,0 +1,14 @@
+{
+  "name": "bots-platform (test)",
+  "image": "mcr.microsoft.com/devcontainers/universal:2",
+  "hostRequirements": { "cpus": 2 },
+  "postCreateCommand": "bash .devcontainer/setup.sh install",
+  "postStartCommand": "bash .devcontainer/setup.sh start",
+  "portsAttributes": {
+    "4000": {
+      "label": "bots-platform",
+      "onAutoForward": "openBrowser",
+      "visibility": "public"
+    }
+  }
+}
