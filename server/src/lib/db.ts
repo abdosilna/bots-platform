@@ -1,14 +1,169 @@
-import crypto from 'crypto';
-import Database from 'better-sqlite3';
-import { DB_PATH } from './config';
+import { DB_PATH, DATABASE_URL } from './config';
 
-export const db = new Database(DB_PATH);
+/**
+ * Database layer with two dialects:
+ *  - SQLite (better-sqlite3) when DATABASE_URL is not set, for local runs and tests
+ *  - PostgreSQL (pg) when DATABASE_URL is set, for deployment
+ *
+ * Queries are written once with `?` placeholders; the Postgres driver rewrites
+ * them to $1..$n. All access is asynchronous so both engines share one path.
+ */
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-db.pragma('busy_timeout = 5000');
+export type Dialect = 'sqlite' | 'postgres';
+export const dialect: Dialect = DATABASE_URL ? 'postgres' : 'sqlite';
 
-db.exec(`
+let sqlite: any = null;
+let pool: any = null;
+
+export async function initDb(): Promise<void> {
+  if (dialect === 'sqlite') {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Database = require('better-sqlite3');
+    sqlite = new Database(DB_PATH);
+    sqlite.pragma('journal_mode = WAL');
+    sqlite.pragma('foreign_keys = ON');
+    sqlite.pragma('busy_timeout = 5000');
+  } else {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { Pool } = require('pg');
+    pool = new Pool({
+      connectionString: DATABASE_URL,
+      max: Number(process.env.PG_POOL_MAX || 10),
+      ssl: process.env.PG_NO_SSL === '1' ? false : { rejectUnauthorized: false },
+    });
+    await pool.query('SELECT 1');
+  }
+  await db.exec(SCHEMA);
+}
+
+export async function closeDb(): Promise<void> {
+  if (pool) await pool.end().catch(() => undefined);
+  if (sqlite) sqlite.close();
+}
+
+function toPg(sql: string): string {
+  let index = 0;
+  return sql.replace(/\?/g, () => `$${(index += 1)}`);
+}
+
+async function all<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+  if (dialect === 'sqlite') {
+    return Promise.resolve(sqlite.prepare(sql).all(...params) as T[]);
+  }
+  const result = await pool.query(toPg(sql), params);
+  return result.rows as T[];
+}
+
+async function get<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
+  if (dialect === 'sqlite') {
+    return Promise.resolve(sqlite.prepare(sql).get(...params) as T | undefined);
+  }
+  const result = await pool.query(toPg(sql), params);
+  return result.rows[0] as T | undefined;
+}
+
+async function run(sql: string, params: any[] = []): Promise<{ changes: number }> {
+  if (dialect === 'sqlite') {
+    const info = sqlite.prepare(sql).run(...params);
+    return { changes: info.changes };
+  }
+  const result = await pool.query(toPg(sql), params);
+  return { changes: result.rowCount ?? 0 };
+}
+
+async function exec(sql: string): Promise<void> {
+  if (dialect === 'sqlite') {
+    sqlite.exec(sql);
+    return;
+  }
+  await pool.query(sql);
+}
+
+/** Same shape as the previous synchronous API, now promise-based. */
+export const db = {
+  prepare(sql: string) {
+    return {
+      get: <T = any>(...params: any[]) => get<T>(sql, params),
+      all: <T = any>(...params: any[]) => all<T>(sql, params),
+      run: (...params: any[]) => run(sql, params),
+    };
+  },
+  all: <T = any>(sql: string, params: any[] = []) => all<T>(sql, params),
+  get: <T = any>(sql: string, params: any[] = []) => get<T>(sql, params),
+  run: (sql: string, params: any[] = []) => run(sql, params),
+  exec,
+};
+
+/** Postgres LIKE is case-sensitive; SQLite LIKE is not. Keep search behaviour
+ *  identical across both engines. */
+export const likeOperator = dialect === 'postgres' ? 'ILIKE' : 'LIKE';
+
+export function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export function newId(): string {
+  return require('crypto').randomUUID();
+}
+
+export function addDays(days: number): string {
+  return new Date(Date.now() + days * 86400_000).toISOString();
+}
+
+/* ------------------------------------------------------------------ logging */
+
+export async function logError(entry: {
+  userId?: string | null;
+  botId?: string | null;
+  platform?: string | null;
+  source: string;
+  message: string;
+  stack?: string | null;
+}): Promise<void> {
+  try {
+    await db.prepare(
+      `INSERT INTO error_logs (id,user_id,bot_id,platform,source,message,stack,created_at)
+       VALUES (?,?,?,?,?,?,?,?)`
+    ).run(newId(), entry.userId ?? null, entry.botId ?? null, entry.platform ?? null, entry.source, entry.message, entry.stack ?? null, nowIso());
+  } catch {
+    /* never let logging break a request or a bot */
+  }
+}
+
+export async function logAccess(entry: { userId?: string | null; action: string; ip?: string | null; detail?: string | null }): Promise<void> {
+  try {
+    await db.prepare(`INSERT INTO access_logs (id,user_id,action,ip,detail,created_at) VALUES (?,?,?,?,?,?)`).run(
+      newId(),
+      entry.userId ?? null,
+      entry.action,
+      entry.ip ?? null,
+      entry.detail ?? null,
+      nowIso()
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function logConnectionEvent(entry: {
+  userId: string;
+  botId?: string | null;
+  platform: string;
+  event: string;
+  detail?: string | null;
+}): Promise<void> {
+  try {
+    await db.prepare(
+      `INSERT INTO connection_events (id,user_id,bot_id,platform,event,detail,created_at) VALUES (?,?,?,?,?,?,?)`
+    ).run(newId(), entry.userId, entry.botId ?? null, entry.platform, entry.event, entry.detail ?? null, nowIso());
+  } catch {
+    /* ignore */
+  }
+}
+
+/* ------------------------------------------------------------------- schema */
+
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
@@ -182,66 +337,4 @@ CREATE TABLE IF NOT EXISTS access_logs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_access_created ON access_logs(created_at);
-`);
-
-export function nowIso(): string {
-  return new Date().toISOString();
-}
-
-export function newId(): string {
-  return crypto.randomUUID();
-}
-
-export function addDays(days: number): string {
-  return new Date(Date.now() + days * 86400_000).toISOString();
-}
-
-/** Raw one-row helpers that always take the tenant id from the session. */
-export function logError(entry: {
-  userId?: string | null;
-  botId?: string | null;
-  platform?: string | null;
-  source: string;
-  message: string;
-  stack?: string | null;
-}): void {
-  try {
-    db.prepare(
-      `INSERT INTO error_logs (id,user_id,bot_id,platform,source,message,stack,created_at)
-       VALUES (?,?,?,?,?,?,?,?)`
-    ).run(newId(), entry.userId ?? null, entry.botId ?? null, entry.platform ?? null, entry.source, entry.message, entry.stack ?? null, nowIso());
-  } catch {
-    /* never let logging break a request or a bot */
-  }
-}
-
-export function logAccess(entry: { userId?: string | null; action: string; ip?: string | null; detail?: string | null }): void {
-  try {
-    db.prepare(`INSERT INTO access_logs (id,user_id,action,ip,detail,created_at) VALUES (?,?,?,?,?,?)`).run(
-      newId(),
-      entry.userId ?? null,
-      entry.action,
-      entry.ip ?? null,
-      entry.detail ?? null,
-      nowIso()
-    );
-  } catch {
-    /* ignore */
-  }
-}
-
-export function logConnectionEvent(entry: {
-  userId: string;
-  botId?: string | null;
-  platform: string;
-  event: string;
-  detail?: string | null;
-}): void {
-  try {
-    db.prepare(
-      `INSERT INTO connection_events (id,user_id,bot_id,platform,event,detail,created_at) VALUES (?,?,?,?,?,?,?)`
-    ).run(newId(), entry.userId, entry.botId ?? null, entry.platform, entry.event, entry.detail ?? null, nowIso());
-  } catch {
-    /* ignore */
-  }
-}
+`;

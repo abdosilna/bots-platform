@@ -2,46 +2,46 @@ import { db } from '../lib/db';
 import { isRunning as telegramRunning, runningBots } from '../runtime/telegram';
 import { isWhatsAppRunning, runningConnections, whatsappAvailable } from '../runtime/whatsapp';
 
-function scalar(sql: string, ...params: any[]): number {
-  const row = db.prepare(sql).get(...params) as any;
+async function scalar(sql: string, ...params: any[]): Promise<number> {
+  const row = (await db.prepare(sql).get(...params)) as any;
   return row ? Number(Object.values(row)[0] || 0) : 0;
 }
 
-export function computeStats(userId: string) {
+export async function computeStats(userId: string) {
   const now = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
 
-  const botsTotal = scalar(`SELECT COUNT(*) FROM bots WHERE user_id=?`, userId);
-  const telegramBots = scalar(`SELECT COUNT(*) FROM bots WHERE user_id=? AND platform='telegram'`, userId);
-  const whatsappBots = scalar(`SELECT COUNT(*) FROM bots WHERE user_id=? AND platform='whatsapp'`, userId);
-  const connectedBots = scalar(`SELECT COUNT(*) FROM bots WHERE user_id=? AND status='connected'`, userId);
+  const botsTotal = await scalar(`SELECT COUNT(*) FROM bots WHERE user_id=?`, userId);
+  const telegramBots = await scalar(`SELECT COUNT(*) FROM bots WHERE user_id=? AND platform='telegram'`, userId);
+  const whatsappBots = await scalar(`SELECT COUNT(*) FROM bots WHERE user_id=? AND platform='whatsapp'`, userId);
+  const connectedBots = await scalar(`SELECT COUNT(*) FROM bots WHERE user_id=? AND status='connected'`, userId);
 
-  const sent = scalar(`SELECT COUNT(*) FROM messages WHERE user_id=? AND direction='out' AND status='ok'`, userId);
-  const received = scalar(`SELECT COUNT(*) FROM messages WHERE user_id=? AND direction='in'`, userId);
-  const failedMessages = scalar(`SELECT COUNT(*) FROM messages WHERE user_id=? AND status='failed'`, userId);
-  const uniqueChats = scalar(`SELECT COUNT(DISTINCT chat_id) FROM messages WHERE user_id=?`, userId);
+  const sent = await scalar(`SELECT COUNT(*) FROM messages WHERE user_id=? AND direction='out' AND status='ok'`, userId);
+  const received = await scalar(`SELECT COUNT(*) FROM messages WHERE user_id=? AND direction='in'`, userId);
+  const failedMessages = await scalar(`SELECT COUNT(*) FROM messages WHERE user_id=? AND status='failed'`, userId);
+  const uniqueChats = await scalar(`SELECT COUNT(DISTINCT chat_id) FROM messages WHERE user_id=?`, userId);
 
-  const commandsTotal = scalar(`SELECT COUNT(*) FROM commands WHERE user_id=?`, userId);
-  const commandsActive = scalar(`SELECT COUNT(*) FROM commands WHERE user_id=? AND enabled=1`, userId);
-  const filesTotal = scalar(`SELECT COUNT(*) FROM files WHERE user_id=?`, userId);
-  const filesBytes = scalar(`SELECT COALESCE(SUM(size),0) FROM files WHERE user_id=?`, userId);
+  const commandsTotal = await scalar(`SELECT COUNT(*) FROM commands WHERE user_id=?`, userId);
+  const commandsActive = await scalar(`SELECT COUNT(*) FROM commands WHERE user_id=? AND enabled=1`, userId);
+  const filesTotal = await scalar(`SELECT COUNT(*) FROM files WHERE user_id=?`, userId);
+  const filesBytes = await scalar(`SELECT COALESCE(SUM(size),0) FROM files WHERE user_id=?`, userId);
 
-  const executionsTotal = scalar(`SELECT COUNT(*) FROM command_executions WHERE user_id=?`, userId);
-  const executionsOk = scalar(`SELECT COUNT(*) FROM command_executions WHERE user_id=? AND status='success'`, userId);
-  const executionsFailed = scalar(`SELECT COUNT(*) FROM command_executions WHERE user_id=? AND status='failed'`, userId);
-  const avgLatency = scalar(`SELECT COALESCE(AVG(latency_ms),0) FROM command_executions WHERE user_id=?`, userId);
+  const executionsTotal = await scalar(`SELECT COUNT(*) FROM command_executions WHERE user_id=?`, userId);
+  const executionsOk = await scalar(`SELECT COUNT(*) FROM command_executions WHERE user_id=? AND status='success'`, userId);
+  const executionsFailed = await scalar(`SELECT COUNT(*) FROM command_executions WHERE user_id=? AND status='failed'`, userId);
+  const avgLatency = await scalar(`SELECT COALESCE(AVG(latency_ms),0) FROM command_executions WHERE user_id=?`, userId);
 
-  const messagesLastMinute = scalar(
+  const messagesLastMinute = await scalar(
     `SELECT COUNT(*) FROM messages WHERE user_id=? AND created_at >= ?`,
     userId,
     iso(now - 60_000)
   );
-  const messagesLast5 = scalar(
+  const messagesLast5 = await scalar(
     `SELECT COUNT(*) FROM messages WHERE user_id=? AND created_at >= ?`,
     userId,
     iso(now - 300_000)
   );
-  const errorsLastHour = scalar(
+  const errorsLastHour = await scalar(
     `SELECT COUNT(*) FROM error_logs WHERE user_id=? AND created_at >= ?`,
     userId,
     iso(now - 3_600_000)
@@ -54,13 +54,13 @@ export function computeStats(userId: string) {
     const end = new Date(start.getTime() + 3_600_000);
     hourly.push({
       hour: start.toISOString().slice(11, 16),
-      incoming: scalar(
+      incoming: await scalar(
         `SELECT COUNT(*) FROM messages WHERE user_id=? AND direction='in' AND created_at>=? AND created_at<?`,
         userId,
         start.toISOString(),
         end.toISOString()
       ),
-      outgoing: scalar(
+      outgoing: await scalar(
         `SELECT COUNT(*) FROM messages WHERE user_id=? AND direction='out' AND created_at>=? AND created_at<?`,
         userId,
         start.toISOString(),

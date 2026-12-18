@@ -70,7 +70,7 @@ export function runningBots(): Array<{ botId: string; userId: string; startedAt:
 }
 
 export async function startTelegramBot(botId: string): Promise<{ ok: true; name: string; username: string }> {
-  const bot = db.prepare(`SELECT * FROM bots WHERE id=? AND platform='telegram'`).get(botId) as any;
+  const bot = await db.prepare(`SELECT * FROM bots WHERE id=? AND platform='telegram'`).get(botId) as any;
   if (!bot) throw new Error('البوت غير موجود');
   if (!bot.token_enc) throw new Error('لا يوجد توكن محفوظ لهذا البوت');
   if (workers.has(botId)) {
@@ -82,7 +82,7 @@ export async function startTelegramBot(botId: string): Promise<{ ok: true; name:
   const me = await telegramApi(token, 'getMe');
   const name = [me.first_name, me.last_name].filter(Boolean).join(' ') || me.username || 'Telegram bot';
 
-  db.prepare(
+  await db.prepare(
     `UPDATE bots SET name=?, username=?, external_id=?, status='connected', last_error=NULL, last_seen_at=?, updated_at=? WHERE id=? AND user_id=?`
   ).run(name, me.username || null, String(me.id), nowIso(), nowIso(), botId, bot.user_id);
 
@@ -103,7 +103,7 @@ export async function startTelegramBot(botId: string): Promise<{ ok: true; name:
   return { ok: true, name, username: me.username || '' };
 }
 
-export function stopTelegramBot(botId: string, reason = 'stopped by user'): void {
+export async function stopTelegramBot(botId: string, reason = 'stopped by user'): Promise<void> {
   const worker = workers.get(botId);
   if (worker) {
     worker.running = false;
@@ -114,10 +114,10 @@ export function stopTelegramBot(botId: string, reason = 'stopped by user'): void
     }
     workers.delete(botId);
   }
-  const bot = db.prepare(`SELECT * FROM bots WHERE id=?`).get(botId) as any;
+  const bot = (await db.prepare(`SELECT * FROM bots WHERE id=?`).get(botId)) as any;
   if (bot) {
-    db.prepare(`UPDATE bots SET status='inactive', updated_at=? WHERE id=?`).run(nowIso(), botId);
-    logConnectionEvent({ userId: bot.user_id, botId, platform: 'telegram', event: 'disconnected', detail: reason });
+    await db.prepare(`UPDATE bots SET status='inactive', updated_at=? WHERE id=?`).run(nowIso(), botId);
+    await logConnectionEvent({ userId: bot.user_id, botId, platform: 'telegram', event: 'disconnected', detail: reason });
   }
 }
 
@@ -148,13 +148,13 @@ async function pollLoop(worker: Worker): Promise<void> {
         worker.updatesHandled += 1;
       }
       if (updates.length > 0) {
-        db.prepare(`UPDATE bots SET telegram_offset=?, last_seen_at=? WHERE id=?`).run(worker.offset, nowIso(), worker.botId);
+        await db.prepare(`UPDATE bots SET telegram_offset=?, last_seen_at=? WHERE id=?`).run(worker.offset, nowIso(), worker.botId);
       }
     } catch (error: any) {
       if (!worker.running) break;
       const message = error?.message || String(error);
       worker.lastError = message;
-      db.prepare(`UPDATE bots SET last_error=?, updated_at=? WHERE id=?`).run(message, nowIso(), worker.botId);
+      await db.prepare(`UPDATE bots SET last_error=?, updated_at=? WHERE id=?`).run(message, nowIso(), worker.botId);
       logError({
         userId: worker.userId,
         botId: worker.botId,
@@ -164,7 +164,7 @@ async function pollLoop(worker: Worker): Promise<void> {
         stack: error?.stack,
       });
       if (/unauthorized|not found|401/i.test(message)) {
-        db.prepare(`UPDATE bots SET status='error', last_error=? WHERE id=?`).run('التوكن مرفوض من Telegram', worker.botId);
+        await db.prepare(`UPDATE bots SET status='error', last_error=? WHERE id=?`).run('التوكن مرفوض من Telegram', worker.botId);
         worker.running = false;
         workers.delete(worker.botId);
         logConnectionEvent({ userId: worker.userId, botId: worker.botId, platform: 'telegram', event: 'error', detail: 'token rejected' });
@@ -216,7 +216,7 @@ async function handleUpdate(worker: Worker, update: any): Promise<void> {
   const text: string = message.text || message.caption || '';
   const chatId = String(message.chat.id);
 
-  const bot = db.prepare(`SELECT * FROM bots WHERE id=?`).get(worker.botId) as any;
+  const bot = await db.prepare(`SELECT * FROM bots WHERE id=?`).get(worker.botId) as any;
   if (!bot) return;
 
   // The bot owner is the Telegram account that first talks to the bot in a
@@ -224,7 +224,7 @@ async function handleUpdate(worker: Worker, update: any): Promise<void> {
   let ownerChatId: string | null = bot.owner_chat_id || null;
   if (!ownerChatId && message.from && message.chat.type === 'private') {
     ownerChatId = String(message.from.id);
-    db.prepare(`UPDATE bots SET owner_chat_id=? WHERE id=?`).run(ownerChatId, worker.botId);
+    await db.prepare(`UPDATE bots SET owner_chat_id=? WHERE id=?`).run(ownerChatId, worker.botId);
   }
 
   await handleIncoming(
@@ -248,7 +248,7 @@ async function handleUpdate(worker: Worker, update: any): Promise<void> {
 
 /** Restart every bot that was connected before the process stopped. */
 export async function syncTelegramBots(): Promise<void> {
-  const bots = db.prepare(`SELECT id FROM bots WHERE platform='telegram' AND status='connected'`).all() as any[];
+  const bots = await db.prepare(`SELECT id FROM bots WHERE platform='telegram' AND status='connected'`).all() as any[];
   for (const bot of bots) {
     try {
       await startTelegramBot(bot.id);
@@ -259,11 +259,11 @@ export async function syncTelegramBots(): Promise<void> {
         source: 'telegram_sync',
         message: error?.message || String(error),
       });
-      db.prepare(`UPDATE bots SET status='error', last_error=? WHERE id=?`).run(error?.message || 'failed to start', bot.id);
+      await db.prepare(`UPDATE bots SET status='error', last_error=? WHERE id=?`).run(error?.message || 'failed to start', bot.id);
     }
   }
 }
 
-export function stopAll(): void {
-  for (const botId of Array.from(workers.keys())) stopTelegramBot(botId, 'runtime shutdown');
+export async function stopAll(): Promise<void> {
+  for (const botId of Array.from(workers.keys())) await await stopTelegramBot(botId, 'runtime shutdown');
 }

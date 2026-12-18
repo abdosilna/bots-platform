@@ -49,11 +49,11 @@ function qrToDataUrl(qr: string): Promise<string> {
   return QRCode.toDataURL(qr, { margin: 1, width: 320 });
 }
 
-function useDbAuthState(connectionId: string) {
+async function useDbAuthState(connectionId: string) {
   const { initAuthCreds, BufferJSON } = baileys;
 
-  const read = (type: string, id: string) => {
-    const row = db
+  const read = async (type: string, id: string) => {
+    const row = await db
       .prepare(`SELECT value_enc FROM wa_keys WHERE connection_id=? AND type=? AND key_id=?`)
       .get(connectionId, type, id) as any;
     if (!row) return null;
@@ -64,19 +64,19 @@ function useDbAuthState(connectionId: string) {
     }
   };
 
-  const write = (type: string, id: string, value: any) => {
+  const write = async (type: string, id: string, value: any) => {
     const enc = encryptSecret(JSON.stringify(value, BufferJSON.replacer));
-    db.prepare(
+    await db.prepare(
       `INSERT INTO wa_keys (connection_id,type,key_id,value_enc) VALUES (?,?,?,?)
        ON CONFLICT(connection_id,type,key_id) DO UPDATE SET value_enc=excluded.value_enc`
     ).run(connectionId, type, id, enc);
   };
 
-  const remove = (type: string, id: string) => {
-    db.prepare(`DELETE FROM wa_keys WHERE connection_id=? AND type=? AND key_id=?`).run(connectionId, type, id);
+  const remove = async (type: string, id: string) => {
+    await db.prepare(`DELETE FROM wa_keys WHERE connection_id=? AND type=? AND key_id=?`).run(connectionId, type, id);
   };
 
-  const creds = read('creds', 'main') || initAuthCreds();
+  const creds = (await read('creds', 'main')) || initAuthCreds();
 
   return {
     state: {
@@ -85,7 +85,7 @@ function useDbAuthState(connectionId: string) {
         get: async (type: string, ids: string[]) => {
           const data: Record<string, any> = {};
           for (const id of ids) {
-            const value = read(type, id);
+            const value = await read(type, id);
             if (value) data[id] = value;
           }
           return data;
@@ -93,21 +93,21 @@ function useDbAuthState(connectionId: string) {
         set: async (data: Record<string, any>) => {
           for (const [type, entries] of Object.entries(data)) {
             for (const [id, value] of Object.entries(entries as Record<string, any>)) {
-              if (value === null || value === undefined) remove(type, id);
-              else write(type, id, value);
+              if (value === null || value === undefined) await remove(type, id);
+              else await write(type, id, value);
             }
           }
         },
       },
     },
     saveCreds: async () => {
-      write('creds', 'main', creds);
+      await write('creds', 'main', creds);
     },
   };
 }
 
-function setStatus(connectionId: string, status: string, extra: Record<string, any> = {}) {
-  const connection = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(connectionId) as any;
+async function setStatus(connectionId: string, status: string, extra: Record<string, any> = {}) {
+  const connection = (await db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(connectionId)) as any;
   if (!connection) return;
   const fields: string[] = ['status=?', 'updated_at=?'];
   const values: any[] = [status, nowIso()];
@@ -116,10 +116,10 @@ function setStatus(connectionId: string, status: string, extra: Record<string, a
     values.push(value);
   }
   values.push(connectionId);
-  db.prepare(`UPDATE whatsapp_connections SET ${fields.join(', ')} WHERE id=?`).run(...values);
+  await db.prepare(`UPDATE whatsapp_connections SET ${fields.join(', ')} WHERE id=?`).run(...values);
   const botStatus =
     status === 'connected' ? 'connected' : status === 'awaiting_pairing' || status === 'connecting' ? 'connecting' : status === 'error' ? 'error' : 'disconnected';
-  db.prepare(`UPDATE bots SET status=?, updated_at=? WHERE id=?`).run(botStatus, nowIso(), connection.bot_id);
+  await db.prepare(`UPDATE bots SET status=?, updated_at=? WHERE id=?`).run(botStatus, nowIso(), connection.bot_id);
 }
 
 export function isWhatsAppRunning(connectionId: string): boolean {
@@ -138,15 +138,15 @@ export function runningConnections() {
 
 export async function startWhatsApp(connectionId: string): Promise<{ ok: true; status: string }> {
   if (!baileys) throw new Error(`مكتبة Baileys غير متوفرة: ${baileysError || 'unknown'}`);
-  const connection = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(connectionId) as any;
+  const connection = (await db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(connectionId)) as any;
   if (!connection) throw new Error('الاتصال غير موجود');
   if (sessions.has(connectionId)) return { ok: true, status: connection.status };
 
-  const bot = db.prepare(`SELECT * FROM bots WHERE id=?`).get(connection.bot_id) as any;
+  const bot = await db.prepare(`SELECT * FROM bots WHERE id=?`).get(connection.bot_id) as any;
   if (!bot) throw new Error('البوت غير موجود');
 
   const { makeWASocket, DisconnectReason, fetchLatestBaileysVersion } = baileys;
-  const { state, saveCreds } = useDbAuthState(connectionId);
+  const { state, saveCreds } = await useDbAuthState(connectionId);
 
   let version: any;
   try {
@@ -191,7 +191,7 @@ export async function startWhatsApp(connectionId: string): Promise<{ ok: true; s
       try {
         const digits = String(connection.phone).replace(/\D/g, '');
         const code = await sock.requestPairingCode(digits);
-        db.prepare(`UPDATE whatsapp_connections SET pairing_code=?, pairing_expires_at=?, status='awaiting_pairing', updated_at=? WHERE id=?`).run(
+        await db.prepare(`UPDATE whatsapp_connections SET pairing_code=?, pairing_expires_at=?, status='awaiting_pairing', updated_at=? WHERE id=?`).run(
           code,
           new Date(Date.now() + 5 * 60_000).toISOString(),
           nowIso(),
@@ -201,7 +201,7 @@ export async function startWhatsApp(connectionId: string): Promise<{ ok: true; s
         logConnectionEvent({ userId: connection.user_id, botId: connection.bot_id, platform: 'whatsapp', event: 'pairing_code', detail: 'code issued' });
       } catch (error: any) {
         session.lastError = error?.message || String(error);
-        db.prepare(`UPDATE whatsapp_connections SET last_error=?, status='error', updated_at=? WHERE id=?`).run(session.lastError, nowIso(), connectionId);
+        await db.prepare(`UPDATE whatsapp_connections SET last_error=?, status='error', updated_at=? WHERE id=?`).run(session.lastError, nowIso(), connectionId);
         setStatus(connectionId, 'error');
         logError({ userId: connection.user_id, botId: connection.bot_id, platform: 'whatsapp', source: 'wa_pairing', message: session.lastError });
       }
@@ -212,16 +212,16 @@ export async function startWhatsApp(connectionId: string): Promise<{ ok: true; s
     try {
       if (update.qr) {
         const dataUrl = await qrToDataUrl(update.qr);
-        db.prepare(`UPDATE whatsapp_connections SET qr_data=?, status='awaiting_pairing', updated_at=? WHERE id=?`).run(dataUrl, nowIso(), connectionId);
+        await db.prepare(`UPDATE whatsapp_connections SET qr_data=?, status='awaiting_pairing', updated_at=? WHERE id=?`).run(dataUrl, nowIso(), connectionId);
         setStatus(connectionId, 'awaiting_pairing');
       }
       if (update.connection === 'open') {
         const me = sock.user?.id ? String(sock.user.id).split(':')[0] : connection.phone;
-        db.prepare(
+        await db.prepare(
           `UPDATE whatsapp_connections SET status='connected', last_connected_at=?, pairing_code=NULL, qr_data=NULL, last_error=NULL, updated_at=? WHERE id=?`
         ).run(nowIso(), nowIso(), connectionId);
         setStatus(connectionId, 'connected');
-        db.prepare(`UPDATE bots SET external_id=?, status='connected', last_seen_at=?, updated_at=? WHERE id=?`).run(
+        await db.prepare(`UPDATE bots SET external_id=?, status='connected', last_seen_at=?, updated_at=? WHERE id=?`).run(
           me,
           nowIso(),
           nowIso(),
@@ -234,9 +234,9 @@ export async function startWhatsApp(connectionId: string): Promise<{ ok: true; s
         const statusCode = update.lastDisconnect?.error?.output?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         session.lastError = loggedOut ? 'تم تسجيل الخروج من الجهاز' : `انقطع الاتصال (${statusCode ?? 'unknown'})`;
-        db.prepare(`UPDATE whatsapp_connections SET last_error=?, updated_at=? WHERE id=?`).run(session.lastError, nowIso(), connectionId);
+        await db.prepare(`UPDATE whatsapp_connections SET last_error=?, updated_at=? WHERE id=?`).run(session.lastError, nowIso(), connectionId);
         if (loggedOut) {
-          db.prepare(`DELETE FROM wa_keys WHERE connection_id=?`).run(connectionId);
+          await db.prepare(`DELETE FROM wa_keys WHERE connection_id=?`).run(connectionId);
           setStatus(connectionId, 'disconnected');
           logConnectionEvent({ userId: connection.user_id, botId: connection.bot_id, platform: 'whatsapp', event: 'logged_out', detail: 'session removed' });
           sessions.delete(connectionId);
@@ -264,12 +264,12 @@ export async function startWhatsApp(connectionId: string): Promise<{ ok: true; s
           message.message.imageMessage?.caption ||
           message.message.videoMessage?.caption ||
           '';
-        const currentBot = db.prepare(`SELECT * FROM bots WHERE id=?`).get(connection.bot_id) as any;
+        const currentBot = await db.prepare(`SELECT * FROM bots WHERE id=?`).get(connection.bot_id) as any;
         let ownerChat = currentBot?.owner_chat_id || null;
         const senderId = message.key.participant || chatId;
         if (!ownerChat && !chatId.endsWith('@g.us')) {
           ownerChat = senderId;
-          db.prepare(`UPDATE bots SET owner_chat_id=? WHERE id=?`).run(ownerChat, connection.bot_id);
+          await db.prepare(`UPDATE bots SET owner_chat_id=? WHERE id=?`).run(ownerChat, connection.bot_id);
         }
         await handleIncoming(
           {
@@ -336,7 +336,7 @@ function scheduleReconnect(connectionId: string) {
   reconnectTimers.set(connectionId, timer);
 }
 
-export function stopWhatsApp(connectionId: string, reason = 'stopped by user'): void {
+export async function stopWhatsApp(connectionId: string, reason = 'stopped by user'): Promise<void> {
   const timer = reconnectTimers.get(connectionId);
   if (timer) {
     clearTimeout(timer);
@@ -352,22 +352,22 @@ export function stopWhatsApp(connectionId: string, reason = 'stopped by user'): 
     }
     sessions.delete(connectionId);
   }
-  const connection = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(connectionId) as any;
+  const connection = (await db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(connectionId)) as any;
   if (connection) {
-    db.prepare(`UPDATE whatsapp_connections SET status='disconnected', pairing_code=NULL, qr_data=NULL, updated_at=? WHERE id=?`).run(nowIso(), connectionId);
-    db.prepare(`UPDATE bots SET status='inactive', updated_at=? WHERE id=?`).run(nowIso(), connection.bot_id);
-    logConnectionEvent({ userId: connection.user_id, botId: connection.bot_id, platform: 'whatsapp', event: 'disconnected', detail: reason });
+    await db.prepare(`UPDATE whatsapp_connections SET status='disconnected', pairing_code=NULL, qr_data=NULL, updated_at=? WHERE id=?`).run(nowIso(), connectionId);
+    await db.prepare(`UPDATE bots SET status='inactive', updated_at=? WHERE id=?`).run(nowIso(), connection.bot_id);
+    await logConnectionEvent({ userId: connection.user_id, botId: connection.bot_id, platform: 'whatsapp', event: 'disconnected', detail: reason });
   }
 }
 
 /** Reconnect saved sessions after a restart, so a paired number keeps working. */
 export async function syncWhatsAppConnections(): Promise<void> {
   if (!baileys) return;
-  const rows = db
+  const rows = (await db
     .prepare(`SELECT id FROM whatsapp_connections WHERE status IN ('connected','connecting','awaiting_pairing','disconnected')`)
-    .all() as any[];
+    .all()) as any[];
   for (const row of rows) {
-    const hasCreds = db.prepare(`SELECT 1 FROM wa_keys WHERE connection_id=? AND type='creds' LIMIT 1`).get(row.id);
+    const hasCreds = await db.prepare(`SELECT 1 FROM wa_keys WHERE connection_id=? AND type='creds' LIMIT 1`).get(row.id);
     if (!hasCreds) continue;
     try {
       await startWhatsApp(row.id);
@@ -377,6 +377,6 @@ export async function syncWhatsAppConnections(): Promise<void> {
   }
 }
 
-export function stopAll(): void {
-  for (const connectionId of Array.from(sessions.keys())) stopWhatsApp(connectionId, 'runtime shutdown');
+export async function stopAll(): Promise<void> {
+  for (const connectionId of Array.from(sessions.keys())) await stopWhatsApp(connectionId, 'runtime shutdown');
 }

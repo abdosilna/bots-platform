@@ -27,9 +27,9 @@ function shape(bot: any) {
   };
 }
 
-router.get('/bots', (req, res) => {
+router.get('/bots', async (req, res) => {
   const userId = (req as any).user.id;
-  const rows = db.prepare(`SELECT * FROM bots WHERE user_id=? AND platform='telegram' ORDER BY created_at DESC`).all(userId);
+  const rows = (await db.prepare(`SELECT * FROM bots WHERE user_id=? AND platform='telegram' ORDER BY created_at DESC`).all(userId)) as any[];
   res.json({ bots: rows.map(shape), max: MAX_TELEGRAM_BOTS });
 });
 
@@ -42,7 +42,7 @@ router.post('/bots', async (req, res) => {
     return res.status(400).json({ error: 'صيغة التوكن غير صحيحة. يبدو هكذا: 123456789:AA...' });
   }
 
-  const count = (db.prepare(`SELECT COUNT(*) c FROM bots WHERE user_id=? AND platform='telegram'`).get(userId) as any).c;
+  const count = ((await db.prepare(`SELECT COUNT(*) c FROM bots WHERE user_id=? AND platform='telegram'`).get(userId)) as any).c;
   if (count >= MAX_TELEGRAM_BOTS) {
     return res.status(409).json({ error: `الحد الأقصى ${MAX_TELEGRAM_BOTS} بوتات لكل مستخدم` });
   }
@@ -57,56 +57,56 @@ router.post('/bots', async (req, res) => {
   }
 
   const externalId = String(me.id);
-  const duplicate = db.prepare(`SELECT id FROM bots WHERE platform='telegram' AND external_id=?`).get(externalId);
+  const duplicate = await db.prepare(`SELECT id FROM bots WHERE platform='telegram' AND external_id=?`).get(externalId);
   if (duplicate) return res.status(409).json({ error: 'هذا البوت مضاف بالفعل على المنصة' });
 
   const id = newId();
   const name = [me.first_name, me.last_name].filter(Boolean).join(' ') || me.username || 'Telegram bot';
-  db.prepare(
+  await db.prepare(
     `INSERT INTO bots (id,user_id,platform,name,username,external_id,status,token_enc,token_hint,created_at,updated_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?)`
   ).run(id, userId, 'telegram', name, me.username || null, externalId, 'inactive', encryptSecret(token), maskSecret(token), nowIso(), nowIso());
 
   logConnectionEvent({ userId, botId: id, platform: 'telegram', event: 'added', detail: `@${me.username || me.id}` });
-  const row = db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=?`).get(id, userId);
+  const row = await db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=?`).get(id, userId);
   res.status(201).json({ bot: shape(row), verified: { name, username: me.username, canJoinGroups: me.can_join_groups } });
 });
 
 router.post('/bots/:id/start', async (req, res) => {
   const userId = (req as any).user.id;
-  const bot = db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=? AND platform='telegram'`).get(req.params.id, userId) as any;
+  const bot = (await db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=? AND platform='telegram'`).get(req.params.id, userId)) as any;
   if (!bot) return res.status(404).json({ error: 'البوت غير موجود' });
   try {
     const result = await startTelegramBot(bot.id);
     invalidate(userId, bot.id);
-    const row = db.prepare(`SELECT * FROM bots WHERE id=?`).get(bot.id);
+    const row = await db.prepare(`SELECT * FROM bots WHERE id=?`).get(bot.id);
     res.json({ ok: true, bot: shape(row), telegram: result });
   } catch (error: any) {
     const message = error?.message || String(error);
-    db.prepare(`UPDATE bots SET status='error', last_error=?, updated_at=? WHERE id=? AND user_id=?`).run(message, nowIso(), bot.id, userId);
+    await db.prepare(`UPDATE bots SET status='error', last_error=?, updated_at=? WHERE id=? AND user_id=?`).run(message, nowIso(), bot.id, userId);
     logError({ userId, botId: bot.id, platform: 'telegram', source: 'telegram_start', message, stack: error?.stack });
     res.status(400).json({ error: `تعذر تشغيل البوت: ${message}` });
   }
 });
 
-router.post('/bots/:id/stop', (req, res) => {
+router.post('/bots/:id/stop', async (req, res) => {
   const userId = (req as any).user.id;
-  const bot = db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=? AND platform='telegram'`).get(req.params.id, userId) as any;
+  const bot = (await db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=? AND platform='telegram'`).get(req.params.id, userId)) as any;
   if (!bot) return res.status(404).json({ error: 'البوت غير موجود' });
-  stopTelegramBot(bot.id, 'stopped from dashboard');
-  const row = db.prepare(`SELECT * FROM bots WHERE id=?`).get(bot.id);
+  await stopTelegramBot(bot.id, 'stopped from dashboard');
+  const row = await db.prepare(`SELECT * FROM bots WHERE id=?`).get(bot.id);
   res.json({ ok: true, bot: shape(row) });
 });
 
 router.post('/bots/:id/test', async (req, res) => {
   const userId = (req as any).user.id;
-  const bot = db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=? AND platform='telegram'`).get(req.params.id, userId) as any;
+  const bot = (await db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=? AND platform='telegram'`).get(req.params.id, userId)) as any;
   if (!bot) return res.status(404).json({ error: 'البوت غير موجود' });
   try {
     const { decryptSecret } = require('../lib/crypto');
     const me = await telegramGetMe(decryptSecret(bot.token_enc));
     const name = [me.first_name, me.last_name].filter(Boolean).join(' ') || me.username || bot.name;
-    db.prepare(`UPDATE bots SET name=?, username=?, external_id=?, updated_at=? WHERE id=? AND user_id=?`).run(
+    await db.prepare(`UPDATE bots SET name=?, username=?, external_id=?, updated_at=? WHERE id=? AND user_id=?`).run(
       name,
       me.username || null,
       String(me.id),
@@ -120,13 +120,13 @@ router.post('/bots/:id/test', async (req, res) => {
   }
 });
 
-router.delete('/bots/:id', (req, res) => {
+router.delete('/bots/:id', async (req, res) => {
   const userId = (req as any).user.id;
-  const bot = db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=? AND platform='telegram'`).get(req.params.id, userId) as any;
+  const bot = (await db.prepare(`SELECT * FROM bots WHERE id=? AND user_id=? AND platform='telegram'`).get(req.params.id, userId)) as any;
   if (!bot) return res.status(404).json({ error: 'البوت غير موجود' });
-  stopTelegramBot(bot.id, 'deleted');
-  db.prepare(`DELETE FROM commands WHERE user_id=? AND bot_scope=?`).run(userId, bot.id);
-  db.prepare(`DELETE FROM bots WHERE id=? AND user_id=?`).run(bot.id, userId);
+  await stopTelegramBot(bot.id, 'deleted');
+  await db.prepare(`DELETE FROM commands WHERE user_id=? AND bot_scope=?`).run(userId, bot.id);
+  await db.prepare(`DELETE FROM bots WHERE id=? AND user_id=?`).run(bot.id, userId);
   invalidate(userId, bot.id);
   logConnectionEvent({ userId, botId: bot.id, platform: 'telegram', event: 'deleted' });
   res.json({ ok: true });

@@ -92,16 +92,16 @@ router.get('/limits', (_req, res) => {
   });
 });
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const userId = (req as any).user.id;
-  const rows = db.prepare(`SELECT * FROM files WHERE user_id=? ORDER BY created_at DESC LIMIT 300`).all(userId);
+  const rows = (await db.prepare(`SELECT * FROM files WHERE user_id=? ORDER BY created_at DESC LIMIT 300`).all(userId)) as any[];
   const totalBytes = rows.reduce((sum: number, row: any) => sum + row.size, 0);
   res.json({ files: rows.map(shape), totalBytes });
 });
 
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const userId = (req as any).user.id;
-  upload.single('file')(req, res, (error: any) => {
+  upload.single('file')(req, res, async (error: any) => {
     if (error) {
       const message = error?.code === 'LIMIT_FILE_SIZE' ? 'حجم الملف يتجاوز الحد الأقصى (100 ميغابايت)' : error?.message || 'فشل رفع الملف';
       return res.status(error?.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: message });
@@ -131,41 +131,41 @@ router.post('/', (req, res) => {
 
     const displayName = path.basename(file.originalname || `file${ext}`).slice(0, 120);
     const id = newId();
-    db.prepare(
+    await db.prepare(
       `INSERT INTO files (id,user_id,name,stored_name,mime,size,kind,sha256,created_at) VALUES (?,?,?,?,?,?,?,?,?)`
     ).run(id, userId, displayName, file.filename, allowed.mime, file.size, allowed.kind, digest, nowIso());
 
-    const row = db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(id, userId);
+    const row = await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(id, userId);
     res.status(201).json({ file: shape(row) });
   });
 });
 
-router.patch('/:id', (req, res) => {
+router.patch('/:id', async (req, res) => {
   const userId = (req as any).user.id;
   const parsed = z.object({ name: z.string().trim().min(1).max(120) }).safeParse(req.body || {});
   if (!parsed.success) return res.status(400).json({ error: 'اسم الملف غير صالح' });
-  const row = db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  const row = (await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!row) return res.status(404).json({ error: 'الملف غير موجود' });
   const ext = path.extname(row.stored_name);
   const name = parsed.data.name.includes('.') ? parsed.data.name : `${parsed.data.name}${ext}`;
-  db.prepare(`UPDATE files SET name=? WHERE id=? AND user_id=?`).run(name, row.id, userId);
-  const fresh = db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(row.id, userId);
+  await db.prepare(`UPDATE files SET name=? WHERE id=? AND user_id=?`).run(name, row.id, userId);
+  const fresh = await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(row.id, userId);
   res.json({ file: shape(fresh) });
 });
 
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const userId = (req as any).user.id;
-  const row = db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  const row = (await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!row) return res.status(404).json({ error: 'الملف غير موجود' });
-  db.prepare(`UPDATE commands SET file_id=NULL WHERE file_id=? AND user_id=?`).run(row.id, userId);
-  db.prepare(`DELETE FROM files WHERE id=? AND user_id=?`).run(row.id, userId);
+  await db.prepare(`UPDATE commands SET file_id=NULL WHERE file_id=? AND user_id=?`).run(row.id, userId);
+  await db.prepare(`DELETE FROM files WHERE id=? AND user_id=?`).run(row.id, userId);
   fs.promises.unlink(path.join(FILES_DIR, row.stored_name)).catch(() => undefined);
   res.json({ ok: true });
 });
 
-router.get('/:id/raw', (req, res) => {
+router.get('/:id/raw', async (req, res) => {
   const userId = (req as any).user.id;
-  const row = db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  const row = (await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!row) return res.status(404).json({ error: 'الملف غير موجود' });
   const filePath = path.join(FILES_DIR, row.stored_name);
   if (!fs.existsSync(filePath)) return res.status(410).json({ error: 'الملف غير موجود على القرص' });

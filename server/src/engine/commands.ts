@@ -77,14 +77,14 @@ export function normalizeTrigger(trigger: string): string {
     .toLowerCase();
 }
 
-function versionOf(userId: string, botId: string): string {
-  const row = db
+async function versionOf(userId: string, botId: string): Promise<string> {
+  const row = (await db
     .prepare(
       `SELECT COUNT(*) AS c, COALESCE(MAX(updated_at),'') AS m,
               COALESCE(SUM(version),0) AS v, COALESCE(SUM(enabled),0) AS e
        FROM commands WHERE user_id=? AND (bot_scope='*' OR bot_scope=?)`
     )
-    .get(userId, botId) as any;
+    .get(userId, botId)) as any;
   return `${row.c}:${row.m}:${row.v}:${row.e}`;
 }
 
@@ -99,19 +99,19 @@ export function cacheStats() {
   return { scopes: cache.size };
 }
 
-function snapshot(userId: string, botId: string, platform: string): Snapshot {
+async function snapshot(userId: string, botId: string, platform: string): Promise<Snapshot> {
   const key = `${userId}:${botId}:${platform}`;
-  const version = versionOf(userId, botId);
+  const version = await versionOf(userId, botId);
   const hit = cache.get(key);
   if (hit && hit.version === version) return hit;
 
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT * FROM commands
        WHERE user_id=? AND enabled=1 AND (bot_scope='*' OR bot_scope=?) AND (platform=? OR platform='both')
        ORDER BY priority DESC, length(trigger) DESC`
     )
-    .all(userId, botId, platform) as CommandRow[];
+    .all(userId, botId, platform)) as unknown as CommandRow[];
 
   const exact = new Map<string, CommandRow>();
   const autos: CommandRow[] = [];
@@ -175,16 +175,16 @@ function pickVariant(command: CommandRow, snap: Snapshot): { type: string; conte
   };
 }
 
-function loadFile(userId: string, fileId: string | null): OutgoingFile | null {
+async function loadFile(userId: string, fileId: string | null): Promise<OutgoingFile | null> {
   if (!fileId) return null;
-  const row = db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(fileId, userId) as any;
+  const row = await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(fileId, userId) as any;
   if (!row) return null;
   const filePath = path.join(FILES_DIR, row.stored_name);
   if (!fs.existsSync(filePath)) return null;
   return { path: filePath, name: row.name, mime: row.mime, size: row.size };
 }
 
-function recordMessage(entry: {
+async function recordMessage(entry: {
   userId: string;
   botId: string;
   platform: string;
@@ -196,7 +196,7 @@ function recordMessage(entry: {
   status?: string;
   error?: string | null;
 }) {
-  db.prepare(
+  await db.prepare(
     `INSERT INTO messages (id,user_id,bot_id,platform,direction,chat_id,sender_name,sender_id,text,status,error,created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
   ).run(
@@ -224,7 +224,7 @@ export interface HandleResult {
 
 export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Promise<HandleResult> {
   const started = Date.now();
-  recordMessage({
+  await recordMessage({
     userId: ctx.userId,
     botId: ctx.botId,
     platform: ctx.platform,
@@ -235,7 +235,7 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
     text: ctx.text,
   });
 
-  const snap = snapshot(ctx.userId, ctx.botId, ctx.platform);
+  const snap = await snapshot(ctx.userId, ctx.botId, ctx.platform);
   const trigger = parseTrigger(ctx.text);
   let command = trigger ? snap.exact.get(trigger) : undefined;
 
@@ -247,7 +247,7 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
   if (!command) return { handled: false, reason: 'no_command' };
 
   if (command.permissions === 'owner' && !ctx.isOwner) {
-    db.prepare(
+    await db.prepare(
       `INSERT INTO command_executions (id,user_id,bot_id,command_id,platform,chat_id,trigger,status,error,latency_ms,created_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`
     ).run(newId(), ctx.userId, ctx.botId, command.id, ctx.platform, ctx.chatId, command.trigger, 'denied', 'owner only', Date.now() - started, nowIso());
@@ -256,7 +256,7 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
 
   const variant = pickVariant(command, snap);
   const text = renderTemplate(variant.content || '', ctx, command);
-  const file = loadFile(ctx.userId, command.file_id);
+  const file = await loadFile(ctx.userId, command.file_id);
 
   try {
     if ((variant.type === 'image' || variant.type === 'file' || variant.type === 'video' || variant.type === 'audio') && file) {
@@ -266,7 +266,7 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
     } else {
       await sender.sendText(ctx.chatId, text);
     }
-    recordMessage({
+    await recordMessage({
       userId: ctx.userId,
       botId: ctx.botId,
       platform: ctx.platform,
@@ -275,14 +275,14 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
       text,
       status: 'ok',
     });
-    db.prepare(
+    await db.prepare(
       `INSERT INTO command_executions (id,user_id,bot_id,command_id,platform,chat_id,trigger,status,error,latency_ms,created_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`
     ).run(newId(), ctx.userId, ctx.botId, command.id, ctx.platform, ctx.chatId, command.trigger, 'success', null, Date.now() - started, nowIso());
     return { handled: true, commandId: command.id, trigger: command.trigger };
   } catch (error: any) {
     const message = error?.message || String(error);
-    recordMessage({
+    await recordMessage({
       userId: ctx.userId,
       botId: ctx.botId,
       platform: ctx.platform,
@@ -292,7 +292,7 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
       status: 'failed',
       error: message,
     });
-    db.prepare(
+    await db.prepare(
       `INSERT INTO command_executions (id,user_id,bot_id,command_id,platform,chat_id,trigger,status,error,latency_ms,created_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`
     ).run(newId(), ctx.userId, ctx.botId, command.id, ctx.platform, ctx.chatId, command.trigger, 'failed', message, Date.now() - started, nowIso());
@@ -311,8 +311,8 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
 
 /** Dry-run used by the API "test command" button: resolves and renders
  *  without touching any platform. */
-export function previewCommand(userId: string, commandId: string, sample?: Partial<IncomingMessage>) {
-  const row = db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(commandId, userId) as CommandRow | undefined;
+export async function previewCommand(userId: string, commandId: string, sample?: Partial<IncomingMessage>) {
+  const row = (await db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(commandId, userId)) as CommandRow | undefined;
   if (!row) return null;
   const ctx: IncomingMessage = {
     userId,
@@ -326,7 +326,7 @@ export function previewCommand(userId: string, commandId: string, sample?: Parti
     botUsername: sample?.botUsername || 'preview_bot',
     isOwner: true,
   };
-  const snap = snapshot(ctx.userId, ctx.botId, ctx.platform);
+  const snap = await snapshot(ctx.userId, ctx.botId, ctx.platform);
   const variant = pickVariant(row, snap);
   return {
     trigger: row.trigger,

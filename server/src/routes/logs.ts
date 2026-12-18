@@ -28,7 +28,7 @@ function buildFilters(req: any, extra: string[] = []) {
   return { filters, params };
 }
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const userId = (req as any).user.id;
   const type = String(req.query.type || 'messages');
   const limit = Math.min(Number(req.query.limit) || 100, 500);
@@ -65,7 +65,7 @@ router.get('/', (req, res) => {
       const like = `%${String(req.query.q)}%`;
       params.push(like, like, like);
     }
-    const rows = db
+    const rows = await db
       .prepare(`SELECT * FROM messages WHERE ${filters.join(' AND ')} ORDER BY created_at DESC LIMIT ?`)
       .all(...params, limit);
     return res.json({ type, rows });
@@ -95,7 +95,7 @@ router.get('/', (req, res) => {
       const like = `%${String(req.query.q)}%`;
       params.push(like, like);
     }
-    const rows = db
+    const rows = await db
       .prepare(`SELECT * FROM command_executions WHERE ${filters.join(' AND ')} ORDER BY created_at DESC LIMIT ?`)
       .all(...params, limit);
     return res.json({ type, rows });
@@ -103,7 +103,7 @@ router.get('/', (req, res) => {
 
   if (type === 'connections') {
     const { filters, params } = buildFilters(req);
-    const rows = db
+    const rows = await db
       .prepare(`SELECT * FROM connection_events WHERE ${filters.join(' AND ')} ORDER BY created_at DESC LIMIT ?`)
       .all(...params, limit);
     return res.json({ type, rows });
@@ -129,14 +129,14 @@ router.get('/', (req, res) => {
       const like = `%${String(req.query.q)}%`;
       params.push(like, like);
     }
-    const rows = db
+    const rows = await db
       .prepare(`SELECT * FROM error_logs WHERE ${filters.join(' AND ')} ORDER BY created_at DESC LIMIT ?`)
       .all(...params, limit);
     return res.json({ type, rows });
   }
 
   // access log: only the user's own security events
-  const rows = db
+  const rows = await db
     .prepare(`SELECT * FROM access_logs WHERE user_id=? ORDER BY created_at DESC LIMIT ?`)
     .all(userId, limit);
   return res.json({ type: 'access', rows });

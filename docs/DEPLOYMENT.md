@@ -54,7 +54,13 @@ Mount one persistent volume at `/app/data` on both services:
 4. Deploy the `worker` service with `RUNTIME_MODE=runtime`.
 5. Open the public URL, create the first account, add a Telegram bot token, start it, then create and edit a command while it runs and confirm the change lands without a restart.
 
+## Database
+
+The data layer is dialect-aware: with `DATABASE_URL` set it talks to PostgreSQL through `pg`, without it, SQLite (better-sqlite3) for local runs and tests. One schema is created on first boot in both engines, and every query is written once with `?` placeholders that the Postgres driver rewrites to `$1..$n`. `ILIKE` is used on Postgres so search keeps SQLite's case-insensitive behaviour.
+
+Tenant isolation is unchanged: every query carries the session `user_id`.
+
 ## Not yet done
 
-- PostgreSQL adapter and schema migration (the code currently talks to SQLite). This must land before any deployment, otherwise the services write to a local file that does not survive a redeploy.
-- Northflank template file: the schema has not been verified against their docs yet, so no template is committed rather than a guessed one.
+- The Postgres path has not been executed against a live server yet; this box has no Postgres and no container runtime. First boot on Northflank is the first real run, and I will report it with evidence.
+- Northflank template file: their template schema is not verified yet, so no template is committed rather than a guessed one.

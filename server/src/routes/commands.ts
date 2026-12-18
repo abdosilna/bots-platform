@@ -29,9 +29,9 @@ function shape(row: any) {
   };
 }
 
-function fileCompatibility(userId: string, fileId: string | null, platform: string) {
+async function fileCompatibility(userId: string, fileId: string | null, platform: string) {
   if (!fileId) return null;
-  const file = db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(fileId, userId) as any;
+  const file = (await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(fileId, userId)) as any;
   if (!file) return { ok: false, error: 'الملف المحدد غير موجود في حسابك' };
 
   const telegram =
@@ -62,7 +62,7 @@ function conflict(res: any) {
   return res.status(409).json({ error: 'يوجد أمر بنفس الاسم على نفس النطاق. الأوامر لا تتعارض: غيّر الاسم أو النطاق' });
 }
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const userId = (req as any).user.id;
   const filters: string[] = ['user_id=?'];
   const params: any[] = [userId];
@@ -83,13 +83,13 @@ router.get('/', (req, res) => {
     const like = `%${String(req.query.q)}%`;
     params.push(like, like, like);
   }
-  const rows = db
+  const rows = await db
     .prepare(`SELECT * FROM commands WHERE ${filters.join(' AND ')} ORDER BY priority DESC, created_at DESC LIMIT 500`)
     .all(...params);
   res.json({ commands: rows.map(shape) });
 });
 
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const userId = (req as any).user.id;
   const parsed = z
     .object({
@@ -120,15 +120,15 @@ router.post('/', (req, res) => {
     return res.status(400).json({ error: 'أضف محتوى الاستجابة أو ملفاً أو متغيرات' });
   }
   if (data.botScope !== '*') {
-    const bot = db.prepare(`SELECT id FROM bots WHERE id=? AND user_id=?`).get(data.botScope, userId);
+    const bot = await db.prepare(`SELECT id FROM bots WHERE id=? AND user_id=?`).get(data.botScope, userId);
     if (!bot) return res.status(400).json({ error: 'البوت المحدد غير موجود في حسابك' });
   }
-  const compat = fileCompatibility(userId, data.fileId ?? null, data.platform);
+  const compat = await fileCompatibility(userId, data.fileId ?? null, data.platform);
   if (compat && !compat.ok) return res.status(400).json({ error: compat.error || compat.note });
 
   const id = newId();
   try {
-    db.prepare(
+    await db.prepare(
       `INSERT INTO commands (id,user_id,bot_scope,platform,trigger,description,response_type,content,variants_json,permissions,file_id,enabled,priority,version,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).run(
@@ -154,13 +154,13 @@ router.post('/', (req, res) => {
     throw error;
   }
   invalidate(userId, data.botScope === '*' ? null : data.botScope);
-  const row = db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(id, userId);
+  const row = await db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(id, userId);
   res.status(201).json({ command: shape(row) });
 });
 
-router.patch('/:id', (req, res) => {
+router.patch('/:id', async (req, res) => {
   const userId = (req as any).user.id;
-  const existing = db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  const existing = (await db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!existing) return res.status(404).json({ error: 'الأمر غير موجود' });
 
   const parsed = z
@@ -199,14 +199,14 @@ router.patch('/:id', (req, res) => {
     return res.status(400).json({ error: 'اسم الأمر يقبل الحروف والأرقام والشرطة فقط، بدون مسافات' });
   }
   if (next.bot_scope !== '*') {
-    const bot = db.prepare(`SELECT id FROM bots WHERE id=? AND user_id=?`).get(next.bot_scope, userId);
+    const bot = await db.prepare(`SELECT id FROM bots WHERE id=? AND user_id=?`).get(next.bot_scope, userId);
     if (!bot) return res.status(400).json({ error: 'البوت المحدد غير موجود في حسابك' });
   }
-  const compat = fileCompatibility(userId, next.file_id ?? null, next.platform);
+  const compat = await fileCompatibility(userId, next.file_id ?? null, next.platform);
   if (compat && !compat.ok) return res.status(400).json({ error: compat.error || compat.note });
 
   try {
-    db.prepare(
+    await db.prepare(
       `UPDATE commands SET bot_scope=?,platform=?,trigger=?,description=?,response_type=?,content=?,variants_json=?,permissions=?,file_id=?,enabled=?,priority=?,version=version+1,updated_at=?
        WHERE id=? AND user_id=?`
     ).run(
@@ -230,33 +230,33 @@ router.patch('/:id', (req, res) => {
     throw error;
   }
   invalidate(userId, null);
-  const row = db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(existing.id, userId);
+  const row = await db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(existing.id, userId);
   res.json({ command: shape(row) });
 });
 
-router.post('/:id/toggle', (req, res) => {
+router.post('/:id/toggle', async (req, res) => {
   const userId = (req as any).user.id;
-  const existing = db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  const existing = (await db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!existing) return res.status(404).json({ error: 'الأمر غير موجود' });
   const enabled = existing.enabled ? 0 : 1;
-  db.prepare(`UPDATE commands SET enabled=?, version=version+1, updated_at=? WHERE id=? AND user_id=?`).run(enabled, nowIso(), existing.id, userId);
+  await db.prepare(`UPDATE commands SET enabled=?, version=version+1, updated_at=? WHERE id=? AND user_id=?`).run(enabled, nowIso(), existing.id, userId);
   invalidate(userId, null);
-  const row = db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(existing.id, userId);
+  const row = await db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(existing.id, userId);
   res.json({ command: shape(row) });
 });
 
-router.post('/:id/preview', (req, res) => {
+router.post('/:id/preview', async (req, res) => {
   const userId = (req as any).user.id;
-  const preview = previewCommand(userId, req.params.id, req.body || {});
+  const preview = await previewCommand(userId, req.params.id, req.body || {});
   if (!preview) return res.status(404).json({ error: 'الأمر غير موجود' });
   res.json({ preview });
 });
 
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const userId = (req as any).user.id;
-  const existing = db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  const existing = (await db.prepare(`SELECT * FROM commands WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!existing) return res.status(404).json({ error: 'الأمر غير موجود' });
-  db.prepare(`DELETE FROM commands WHERE id=? AND user_id=?`).run(existing.id, userId);
+  await db.prepare(`DELETE FROM commands WHERE id=? AND user_id=?`).run(existing.id, userId);
   invalidate(userId, null);
   res.json({ ok: true });
 });

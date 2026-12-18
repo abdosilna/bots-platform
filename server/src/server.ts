@@ -7,7 +7,7 @@ import { WebSocketServer } from 'ws';
 
 import { HOST, PORT, PUBLIC_DIR, RUNS_API, RUNS_RUNTIME, RUNTIME_MODE, TELEGRAM_API_BASE } from './lib/config';
 import { attachSession, loadSession, requireAuth, requireCsrf, SESSION_COOKIE } from './lib/auth';
-import { db, logError } from './lib/db';
+import { db, logError, initDb } from './lib/db';
 import { computeStats } from './routes/dashboard';
 import authRoutes from './routes/auth';
 import telegramRoutes from './routes/telegram';
@@ -48,8 +48,8 @@ app.use('/api/auth', authRoutes);
 // Everything past this line needs a real session and the CSRF token.
 app.use('/api', requireAuth, requireCsrf);
 
-app.get('/api/dashboard', (req, res) => {
-  res.json(computeStats((req as any).user.id));
+app.get('/api/dashboard', async (req, res) => {
+  res.json(await computeStats((req as any).user.id));
 });
 
 app.get('/api/system', (_req, res) => {
@@ -108,24 +108,24 @@ function parseCookies(header: string | undefined): Record<string, string> {
 
 function setupWebSocket(server: http.Server) {
   const wss = new WebSocketServer({ server, path: '/ws' });
-  wss.on('connection', (socket, req) => {
+  wss.on('connection', async (socket, req) => {
     const cookies = parseCookies(req.headers.cookie);
-    const loaded = loadSession(cookies[SESSION_COOKIE]);
+    const loaded = await loadSession(cookies[SESSION_COOKIE]);
     if (!loaded) {
       socket.close(4001, 'unauthorized');
       return;
     }
     const userId = loaded.user.id;
-    const push = () => {
+    const push = async () => {
       if (socket.readyState !== socket.OPEN) return;
       try {
-        socket.send(JSON.stringify({ type: 'stats', data: computeStats(userId) }));
+        socket.send(JSON.stringify({ type: 'stats', data: await computeStats(userId) }));
       } catch {
         /* ignore */
       }
     };
-    push();
-    const timer = setInterval(push, 5000);
+    await push();
+    const timer = setInterval(() => void push(), 5000);
     socket.on('close', () => clearInterval(timer));
     socket.on('error', () => clearInterval(timer));
   });
@@ -141,6 +141,7 @@ export function createServer() {
 }
 
 async function main() {
+  await initDb();
   if (!RUNS_API) {
     // runtime-only process
     await startRuntime();
@@ -155,8 +156,8 @@ async function main() {
   });
 
   const shutdown = () => {
-    stopTelegram();
-    stopWhatsapp();
+    void stopTelegram();
+    void stopWhatsapp();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000).unref();
   };

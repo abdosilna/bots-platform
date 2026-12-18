@@ -14,6 +14,8 @@ export const DB_PATH = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
   : path.join(DATA_DIR, 'platform.db');
 
+export const DATABASE_URL = process.env.DATABASE_URL || '';
+
 export const PORT = Number(process.env.PORT || 4000);
 export const HOST = process.env.HOST || '127.0.0.1';
 
