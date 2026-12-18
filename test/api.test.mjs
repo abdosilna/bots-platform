@@ -705,3 +705,39 @@ test('hardening: a reset token can be used once only', async () => {
   const login = await makeClient().login('once@example.com', 'SecondPass123');
   assert.equal(login.status, 200);
 });
+
+test('command matching: accepted written forms, and the forms that must stay silent', async () => {
+  const client = makeClient();
+  await client.signup('forms@example.com');
+  const token = uniqueToken();
+  const bot = (await client.call('/api/telegram/bots', { method: 'POST', body: { token } })).data.bot;
+  await client.call(`/api/telegram/bots/${bot.id}/start`, { method: 'POST' });
+  await client.call('/api/commands', { method: 'POST', body: { trigger: 'ping', platform: 'telegram', content: 'PONG' } });
+  await client.call('/api/commands', { method: 'POST', body: { trigger: 'مرحبا', platform: 'telegram', content: 'أهلاً وسهلاً' } });
+  await client.call('/api/commands', { method: 'POST', body: { trigger: 'سعر', platform: 'telegram', content: 'سعر الباقة 99 درهم', responseType: 'auto' } });
+
+  const ask = async (text) => {
+    telegram.sent.length = 0;
+    pushUpdate(text);
+    const hit = await waitFor(() => telegram.sent.find((entry) => entry.text), 4000);
+    return hit ? hit.text : null;
+  };
+
+  // accepted forms
+  assert.equal(await ask('/ping'), 'PONG');
+  assert.equal(await ask('/PING'), 'PONG');
+  assert.equal(await ask('/Ping'), 'PONG');
+  assert.equal(await ask('/ping   '), 'PONG');
+  assert.equal(await ask('   /ping'), 'PONG');
+  assert.equal(await ask('/ping@test_bot_' + token.split(':')[0]), 'PONG', 'own username suffix');
+  assert.equal(await ask('/مرحبا'), 'أهلاً وسهلاً');
+  assert.equal(await ask('/مَرْحَبَا'), 'أهلاً وسهلاً', 'Arabic diacritics normalised');
+  assert.equal(await ask('/مــرحبا'), 'أهلاً وسهلاً', 'Arabic tatweel normalised');
+  assert.equal(await ask('بغيت نعرف سعر الباقة'), 'سعر الباقة 99 درهم', 'keyword command inside a sentence');
+
+  // must stay silent
+  assert.equal(await ask('/ping@someone_else_bot'), null, 'a command addressed to another bot is not ours');
+  assert.equal(await ask('ping'), null, 'plain text without a slash');
+  assert.equal(await ask('/nope'), null, 'unregistered command');
+  assert.equal(await ask(''), null, 'empty message');
+});
