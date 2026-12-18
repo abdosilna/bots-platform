@@ -177,6 +177,12 @@ export default function WhatsAppPage({ onChanged }: { onChanged?: () => void }) 
                     </div>
                   ) : null}
 
+                  {connection.pairingExpired && !connection.pairingCode ? (
+                    <p className="muted" style={{ marginTop: 10, color: 'var(--red)' }}>
+                      انتهت صلاحية كود الاقتران. اضغط «إعادة الاتصال» باش تاخد كود جديد، ولا اختار طريقة QR من جديد.
+                    </p>
+                  ) : null}
+
                   {connection.qrData ? (
                     <div style={{ marginTop: 14 }} className="row" >
                       <div className="qr-frame">

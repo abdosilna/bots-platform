@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db, nowIso, newId, logError, logConnectionEvent } from '../lib/db';
 import { startWhatsApp, stopWhatsApp, isWhatsAppRunning, whatsappAvailable } from '../runtime/whatsapp';
 import { invalidate } from '../engine/commands';
+import { visiblePairing } from '../lib/pairingState';
 
 const router = createRouter();
 const MAX_WHATSAPP = 5;
@@ -18,9 +19,15 @@ async function shape(row: any) {
     method: row.method,
     status: row.status,
     running: isWhatsAppRunning(row.id),
-    pairingCode: row.pairing_code,
-    pairingExpiresAt: row.pairing_expires_at,
-    qrData: row.qr_data,
+    ...(() => {
+      const view = visiblePairing(row);
+      return {
+        pairingCode: view.pairingCode,
+        pairingExpiresAt: view.pairingExpiresAt,
+        pairingExpired: view.pairingExpired,
+        qrData: view.qrData,
+      };
+    })(),
     lastConnectedAt: row.last_connected_at,
     lastError: row.last_error,
     createdAt: row.created_at,
@@ -106,6 +113,10 @@ router.post('/connections/:id/start', async (req, res) => {
   const row = (await db.prepare(`SELECT * FROM whatsapp_connections WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!row) return res.status(404).json({ error: 'الاتصال غير موجود' });
   try {
+    // A retry starts from a clean card: the previous code, QR and error belong
+    // to the socket that is gone, and showing them is what made a dead code
+    // look current.
+    await db.prepare(`UPDATE whatsapp_connections SET pairing_code=NULL, pairing_expires_at=NULL, qr_data=NULL, last_error=NULL, status='connecting', updated_at=? WHERE id=?`).run(nowIso(), row.id);
     await startWhatsApp(row.id);
     const fresh = await db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(row.id);
     res.json({ ok: true, connection: await shape(fresh) });
