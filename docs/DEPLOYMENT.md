@@ -1,6 +1,16 @@
-# Deployment (Render + Neon)
+# Deployment (free hosts, no card)
+
+Two routes are documented: Railway (free plan, $5 of usage per month, no card, one-click Postgres) and Render + Neon (Render needs a card on file even for free resources as of this writing — verified with a 402 from their API).
 
 No payment method is required on either side. Nothing is deployed yet; this is the runbook and the artefacts are ready.
+
+## Railway (free plan, no card)
+
+Docs: https://docs.railway.com/reference/pricing/free-trial and https://docs.railway.com/reference/public-api
+
+- Free plan: $0/month, $5 of resource usage every month, no credit card. One project, three services, 1 vCPU and 0.5 GB RAM each, one-click Postgres with a 0.5 GB volume, a `*.up.railway.app` domain.
+- Services sleep after 5-10 minutes without **outbound** traffic; a worker polling an API or holding a database connection keeps the service awake, so the Telegram poller needs no keep-alive pinger.
+- Deploy with a workspace token (Account Settings -> Tokens): create the project, add Postgres, deploy this repo with `railway.json` (Dockerfile builder, health check `/api/health`), set `RUNTIME_MODE=all`, `HOST=0.0.0.0`, `SECRETS_KEY`, and `DATABASE_URL` from the Postgres service, then generate the domain.
 
 ## Shape
 
