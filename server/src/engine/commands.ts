@@ -66,8 +66,16 @@ const cache = new Map<string, Snapshot>();
 export const commandBus = new EventEmitter();
 commandBus.setMaxListeners(50);
 
+// Arabic diacritics (harakat), Quranic marks and tatweel: typing «مَرْحَبَا» or
+// «مــرحبا» should reach the same command as «مرحبا».
+const ARABIC_MARKS = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
+
+export function normalizeArabic(value: string): string {
+  return String(value || '').replace(ARABIC_MARKS, '');
+}
+
 export function normalizeTrigger(trigger: string): string {
-  return String(trigger || '')
+  return normalizeArabic(String(trigger || ''))
     .trim()
     .replace(/^[/!]/, '')
     .trim()
@@ -121,13 +129,20 @@ async function snapshot(userId: string, botId: string, platform: string): Promis
   return snap;
 }
 
-export function parseTrigger(text: string): string | null {
+export interface ParsedCommand {
+  trigger: string;
+  /** Present when the message was addressed to a specific bot, e.g. /start@MyBot */
+  mention?: string;
+}
+
+export function parseTrigger(text: string): ParsedCommand | null {
   const trimmed = String(text || '').trim();
   if (!trimmed.startsWith('/') && !trimmed.startsWith('!')) return null;
   const first = trimmed.slice(1).split(/\s+/)[0];
   if (!first) return null;
-  // "/start@MyBot" in Telegram groups
-  return first.split('@')[0].toLowerCase();
+  const [name, mention] = first.split('@');
+  if (!name) return null;
+  return { trigger: normalizeTrigger(name), mention: mention ? mention.trim().toLowerCase() : undefined };
 }
 
 export function renderTemplate(template: string, ctx: IncomingMessage, command: CommandRow): string {
@@ -232,11 +247,17 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
   });
 
   const snap = await snapshot(ctx.userId, ctx.botId, ctx.platform);
-  const trigger = parseTrigger(ctx.text);
-  let command = trigger ? snap.exact.get(trigger) : undefined;
+  const parsed = parseTrigger(ctx.text);
+
+  // A command addressed to another bot in a group is not ours to answer.
+  if (parsed?.mention && ctx.botUsername && parsed.mention !== ctx.botUsername.toLowerCase()) {
+    return { handled: false, reason: 'addressed_to_another_bot' };
+  }
+
+  let command = parsed ? snap.exact.get(parsed.trigger) : undefined;
 
   if (!command) {
-    const haystack = String(ctx.text || '').toLowerCase();
+    const haystack = normalizeArabic(String(ctx.text || '')).toLowerCase();
     command = snap.autos.find((row) => haystack.includes(normalizeTrigger(row.trigger)));
   }
 
