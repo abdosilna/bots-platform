@@ -185,12 +185,27 @@ export async function startWhatsApp(connectionId: string): Promise<{ ok: true; s
   });
 
   if (connection.method === 'pairing' && !state.creds.registered) {
-    // Baileys needs the socket up before a pairing code can be requested.
-    setTimeout(async () => {
+    // Baileys answers "Connection Closed" when the pairing request races the
+    // websocket handshake, which is exactly what a fixed delay does on a slow
+    // host. Wait for the socket to be open, then request the code, and retry a
+    // couple of times instead of failing the connection on the first attempt.
+    let requested = false;
+    const waitOpen = async (budgetMs: number) => {
+      const until = Date.now() + budgetMs;
+      while (Date.now() < until) {
+        const ws = (sock as any)?.ws;
+        if (ws?.isOpen || ws?.readyState === 1) return true;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      return false;
+    };
+    const requestCode = async (attempt: number) => {
+      if (requested) return;
       try {
         const digits = String(connection.phone).replace(/\D/g, '');
         const code = await sock.requestPairingCode(digits);
-        await db.prepare(`UPDATE whatsapp_connections SET pairing_code=?, pairing_expires_at=?, status='awaiting_pairing', updated_at=? WHERE id=?`).run(
+        requested = true;
+        await db.prepare(`UPDATE whatsapp_connections SET pairing_code=?, pairing_expires_at=?, status='awaiting_pairing', last_error=NULL, updated_at=? WHERE id=?`).run(
           code,
           new Date(Date.now() + 5 * 60_000).toISOString(),
           nowIso(),
@@ -199,12 +214,21 @@ export async function startWhatsApp(connectionId: string): Promise<{ ok: true; s
         setStatus(connectionId, 'awaiting_pairing');
         logConnectionEvent({ userId: connection.user_id, botId: connection.bot_id, platform: 'whatsapp', event: 'pairing_code', detail: 'code issued' });
       } catch (error: any) {
-        session.lastError = error?.message || String(error);
-        await db.prepare(`UPDATE whatsapp_connections SET last_error=?, status='error', updated_at=? WHERE id=?`).run(session.lastError, nowIso(), connectionId);
+        const message = error?.message || String(error);
+        if (attempt < 3) {
+          setTimeout(() => { void requestCode(attempt + 1); }, 4000 * attempt);
+          return;
+        }
+        session.lastError = message;
+        await db.prepare(`UPDATE whatsapp_connections SET last_error=?, status='error', updated_at=? WHERE id=?`).run(message, nowIso(), connectionId);
         setStatus(connectionId, 'error');
-        logError({ userId: connection.user_id, botId: connection.bot_id, platform: 'whatsapp', source: 'wa_pairing', message: session.lastError });
+        logError({ userId: connection.user_id, botId: connection.bot_id, platform: 'whatsapp', source: 'wa_pairing', message });
       }
-    }, 3000);
+    };
+    void (async () => {
+      await waitOpen(20000);
+      await requestCode(1);
+    })();
   }
 
   sock.ev.on('connection.update', async (update: any) => {
