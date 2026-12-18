@@ -522,6 +522,34 @@ test('whatsapp: input validation and honest runtime state', async () => {
   assert.equal(refused.status, 503, 'no silent fake success when Baileys is off');
 });
 
+test('whatsapp: the connection list returns real fields, not empty objects', async () => {
+  const client = makeClient();
+  await client.signup('wa-list@example.com');
+
+  // Insert a connection straight into the database: creating one through the API
+  // would start a real pairing attempt, which these tests never do.
+  const Database = (await import('better-sqlite3')).default;
+  const db = new Database(path.join(dataDir, 'platform.db'));
+  const user = db.prepare('SELECT id FROM users WHERE email=?').get('wa-list@example.com');
+  const stamp = new Date().toISOString();
+  db.prepare('INSERT INTO bots (id,user_id,platform,name,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
+    .run('wa-bot-test', user.id, 'whatsapp', 'wa test', 'error', stamp, stamp);
+  db.prepare(`INSERT INTO whatsapp_connections (id,user_id,bot_id,phone,country_code,method,status,created_at,updated_at,last_error)
+              VALUES (?,?,?,?,?,?,?,?,?,?)`)
+    .run('wa-conn-test', user.id, 'wa-bot-test', '212600000000', '212', 'pairing', 'error', stamp, stamp, 'Connection Closed');
+  db.close();
+
+  const listed = await client.call('/api/whatsapp/connections');
+  assert.equal(listed.status, 200);
+  const [connection] = listed.data.connections;
+  assert.ok(connection, 'the connection is listed');
+  assert.equal(connection.id, 'wa-conn-test', 'the id the dashboard needs is present');
+  assert.equal(connection.phone, '212600000000');
+  assert.equal(connection.status, 'error');
+  assert.equal(connection.lastError, 'Connection Closed');
+  assert.ok(connection.createdAt, 'createdAt is present so the card can show a date');
+});
+
 test('rate limiting kicks in on repeated login attempts', async () => {
   const client = makeClient();
   let limited = false;

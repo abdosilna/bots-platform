@@ -35,7 +35,10 @@ router.get('/status', (_req, res) => {
 router.get('/connections', async (req, res) => {
   const userId = (req as any).user.id;
   const rows = (await db.prepare(`SELECT * FROM whatsapp_connections WHERE user_id=? ORDER BY created_at DESC`).all(userId)) as any[];
-  res.json({ connections: rows.map(shape), max: MAX_WHATSAPP, runtime: whatsappAvailable() });
+  // shape() is async (it joins the bot name), so the array must be awaited.
+  // Without this the response serialises promises and the dashboard receives [{}].
+  const connections = await Promise.all(rows.map((row) => shape(row)));
+  res.json({ connections, max: MAX_WHATSAPP, runtime: whatsappAvailable() });
 });
 
 router.post('/connections', async (req, res) => {
