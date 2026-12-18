@@ -8,6 +8,9 @@ ROOT="$(pwd)"
 MODE="${1:-start}"
 
 if [ "$MODE" = "install" ]; then
+  # Skip browser binaries: they are test-only and would add hundreds of MB.
+  export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+  export PUPPETEER_SKIP_DOWNLOAD=1
   npm ci
   npm run build
 fi
