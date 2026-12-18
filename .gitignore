@@ -1,0 +1,28 @@
+# dependencies
+node_modules/
+
+# build output
+dist-server/
+public/
+*.tsbuildinfo
+
+# runtime data: database, uploads, encryption key, WhatsApp sessions
+data/
+*.db
+*.db-wal
+*.db-shm
+uploads/
+secrets.key
+
+# secrets
+.env
+.env.*
+!.env.example
+
+# logs and local artifacts
+*.log
+npm-debug.log*
+coverage/
+test-results/
+playwright-report/
+.DS_Store
