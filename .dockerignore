@@ -1,0 +1,12 @@
+node_modules
+data
+dist-server
+public
+.git
+.gitignore
+test
+docs/screenshots
+*.log
+*.zip
+.env
+.env.*
