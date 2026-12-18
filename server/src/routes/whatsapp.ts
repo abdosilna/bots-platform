@@ -1,0 +1,149 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { db, nowIso, newId, logError, logConnectionEvent } from '../lib/db';
+import { startWhatsApp, stopWhatsApp, isWhatsAppRunning, whatsappAvailable } from '../runtime/whatsapp';
+import { invalidate } from '../engine/commands';
+
+const router = Router();
+const MAX_WHATSAPP = 5;
+
+function shape(row: any) {
+  const bot = db.prepare(`SELECT * FROM bots WHERE id=?`).get(row.bot_id) as any;
+  return {
+    id: row.id,
+    botId: row.bot_id,
+    name: bot?.name ?? '',
+    phone: row.phone,
+    countryCode: row.country_code,
+    method: row.method,
+    status: row.status,
+    running: isWhatsAppRunning(row.id),
+    pairingCode: row.pairing_code,
+    pairingExpiresAt: row.pairing_expires_at,
+    qrData: row.qr_data,
+    lastConnectedAt: row.last_connected_at,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+router.get('/status', (_req, res) => {
+  res.json({ ...whatsappAvailable(), max: MAX_WHATSAPP });
+});
+
+router.get('/connections', (req, res) => {
+  const userId = (req as any).user.id;
+  const rows = db.prepare(`SELECT * FROM whatsapp_connections WHERE user_id=? ORDER BY created_at DESC`).all(userId);
+  res.json({ connections: rows.map(shape), max: MAX_WHATSAPP, runtime: whatsappAvailable() });
+});
+
+router.post('/connections', async (req, res) => {
+  const userId = (req as any).user.id;
+  const parsed = z
+    .object({
+      countryCode: z.string().trim().min(1).max(5),
+      phone: z.string().trim().min(5).max(20),
+      method: z.enum(['pairing', 'qr']).default('pairing'),
+    })
+    .safeParse(req.body || {});
+  if (!parsed.success) return res.status(400).json({ error: 'أدخل رقم الهاتف مع مفتاح الدولة' });
+
+  const country = parsed.data.countryCode.replace(/\D/g, '');
+  const local = parsed.data.phone.replace(/\D/g, '').replace(/^0+/, '');
+  if (country.length < 1 || local.length < 5) return res.status(400).json({ error: 'رقم الهاتف غير صالح' });
+  const fullPhone = `${country}${local}`;
+
+  const count = (db.prepare(`SELECT COUNT(*) c FROM whatsapp_connections WHERE user_id=?`).get(userId) as any).c;
+  if (count >= MAX_WHATSAPP) return res.status(409).json({ error: `الحد الأقصى ${MAX_WHATSAPP} اتصالات واتساب لكل مستخدم` });
+
+  const duplicate = db.prepare(`SELECT id FROM whatsapp_connections WHERE user_id=? AND phone=?`).get(userId, fullPhone);
+  if (duplicate) return res.status(409).json({ error: 'هذا الرقم مضاف بالفعل في حسابك' });
+
+  if (!whatsappAvailable().available) {
+    return res.status(503).json({ error: `مكتبة Baileys غير متوفرة على الخادم: ${whatsappAvailable().error}` });
+  }
+
+  const botId = newId();
+  const connectionId = newId();
+  const name = `واتساب +${fullPhone}`;
+  db.prepare(
+    `INSERT INTO bots (id,user_id,platform,name,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`
+  ).run(botId, userId, 'whatsapp', name, 'connecting', nowIso(), nowIso());
+  db.prepare(
+    `INSERT INTO whatsapp_connections (id,user_id,bot_id,phone,country_code,method,status,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?)`
+  ).run(connectionId, userId, botId, fullPhone, country, parsed.data.method, 'connecting', nowIso(), nowIso());
+
+  logConnectionEvent({ userId, botId, platform: 'whatsapp', event: 'added', detail: `+${fullPhone}` });
+
+  try {
+    await startWhatsApp(connectionId);
+  } catch (error: any) {
+    const message = error?.message || String(error);
+    db.prepare(`UPDATE whatsapp_connections SET status='error', last_error=?, updated_at=? WHERE id=?`).run(message, nowIso(), connectionId);
+    logError({ userId, botId, platform: 'whatsapp', source: 'wa_create', message, stack: error?.stack });
+    const row = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(connectionId);
+    return res.status(201).json({ connection: shape(row), warning: message });
+  }
+
+  const row = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(connectionId);
+  res.status(201).json({ connection: shape(row) });
+});
+
+router.get('/connections/:id', (req, res) => {
+  const userId = (req as any).user.id;
+  const row = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  if (!row) return res.status(404).json({ error: 'الاتصال غير موجود' });
+  res.json({ connection: shape(row) });
+});
+
+router.post('/connections/:id/start', async (req, res) => {
+  const userId = (req as any).user.id;
+  const row = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  if (!row) return res.status(404).json({ error: 'الاتصال غير موجود' });
+  try {
+    await startWhatsApp(row.id);
+    const fresh = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(row.id);
+    res.json({ ok: true, connection: shape(fresh) });
+  } catch (error: any) {
+    const message = error?.message || String(error);
+    db.prepare(`UPDATE whatsapp_connections SET status='error', last_error=?, updated_at=? WHERE id=?`).run(message, nowIso(), row.id);
+    res.status(400).json({ error: message });
+  }
+});
+
+router.post('/connections/:id/stop', (req, res) => {
+  const userId = (req as any).user.id;
+  const row = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  if (!row) return res.status(404).json({ error: 'الاتصال غير موجود' });
+  stopWhatsApp(row.id, 'stopped from dashboard');
+  const fresh = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=?`).get(row.id);
+  res.json({ ok: true, connection: shape(fresh) });
+});
+
+router.delete('/connections/:id/session', (req, res) => {
+  const userId = (req as any).user.id;
+  const row = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  if (!row) return res.status(404).json({ error: 'الاتصال غير موجود' });
+  stopWhatsApp(row.id, 'session deleted');
+  db.prepare(`DELETE FROM wa_keys WHERE connection_id=?`).run(row.id);
+  db.prepare(`UPDATE whatsapp_connections SET status='disconnected', pairing_code=NULL, qr_data=NULL, updated_at=? WHERE id=?`).run(nowIso(), row.id);
+  logConnectionEvent({ userId, botId: row.bot_id, platform: 'whatsapp', event: 'session_deleted' });
+  res.json({ ok: true });
+});
+
+router.delete('/connections/:id', (req, res) => {
+  const userId = (req as any).user.id;
+  const row = db.prepare(`SELECT * FROM whatsapp_connections WHERE id=? AND user_id=?`).get(req.params.id, userId) as any;
+  if (!row) return res.status(404).json({ error: 'الاتصال غير موجود' });
+  stopWhatsApp(row.id, 'deleted');
+  db.prepare(`DELETE FROM wa_keys WHERE connection_id=?`).run(row.id);
+  db.prepare(`DELETE FROM commands WHERE user_id=? AND bot_scope=?`).run(userId, row.bot_id);
+  db.prepare(`DELETE FROM whatsapp_connections WHERE id=? AND user_id=?`).run(row.id, userId);
+  db.prepare(`DELETE FROM bots WHERE id=? AND user_id=?`).run(row.bot_id, userId);
+  invalidate(userId, row.bot_id);
+  res.json({ ok: true });
+});
+
+export default router;
