@@ -117,6 +117,8 @@ function startFakeTelegram() {
 let appProcess = null;
 let baseUrl = '';
 let dataDir = '';
+let spawnEnv = null;
+let appPort = 0;
 
 function waitForHealth(timeoutMs = 20000) {
   const started = Date.now();
@@ -139,9 +141,9 @@ before(async () => {
   await startFakeTelegram();
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bots-platform-test-'));
   const port = 4600 + Math.floor(Math.random() * 200);
+  appPort = port;
   baseUrl = `http://127.0.0.1:${port}`;
-  appProcess = spawn(process.execPath, [path.join(ROOT, 'dist-server', 'server.js')], {
-    env: {
+  spawnEnv = {
       ...process.env,
       PORT: String(port),
       HOST: '127.0.0.1',
@@ -149,7 +151,9 @@ before(async () => {
       TELEGRAM_API_BASE: `http://127.0.0.1:${telegram.port}`,
       EXPOSE_RESET_TOKEN: '1',
       WA_RUNTIME: 'off',
-    },
+  };
+  appProcess = spawn(process.execPath, [path.join(ROOT, 'dist-server', 'server.js')], {
+    env: spawnEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   appProcess.stdout.on('data', (chunk) => process.stdout.write(`[app] ${chunk}`));
@@ -529,4 +533,32 @@ test('rate limiting kicks in on repeated login attempts', async () => {
     }
   }
   assert.ok(limited, 'login is rate limited');
+});
+
+test('cold start: bots resume polling from the database after a restart', async () => {
+  const client = makeClient();
+  await client.signup('restart@example.com');
+  const token = uniqueToken();
+  const bot = (await client.call('/api/telegram/bots', { method: 'POST', body: { token } })).data.bot;
+  const started = await client.call(`/api/telegram/bots/${bot.id}/start`, { method: 'POST' });
+  assert.equal(started.status, 200);
+  await client.call('/api/commands', { method: 'POST', body: { trigger: 'ping', platform: 'telegram', content: 'بونج بعد إعادة التشغيل' } });
+
+  // Simulate the host sleeping or crashing and the process starting cold.
+  appProcess.kill('SIGKILL');
+  await sleep(700);
+  appProcess = spawn(process.execPath, [path.join(ROOT, 'dist-server', 'server.js')], {
+    env: spawnEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  await waitForHealth(25000);
+
+  telegram.sent.length = 0;
+  pushUpdate('/ping');
+  const reply = await waitFor(() => telegram.sent.find((entry) => entry.text && entry.text.includes('بونج')), 8000);
+  assert.ok(reply, 'the bot resumed its poller from the database without anyone pressing start');
+
+  const status = await client.call('/api/telegram/bots');
+  const sameBot = status.data.bots.find((row) => row.id === bot.id);
+  assert.equal(sameBot.status, 'connected');
 });

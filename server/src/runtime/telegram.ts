@@ -1,4 +1,3 @@
-import fs from 'fs';
 import { db, nowIso, logError, logConnectionEvent } from '../lib/db';
 import { TELEGRAM_API_BASE, TELEGRAM_MAX_TEXT, TELEGRAM_PHOTO_MAX } from '../lib/config';
 import { decryptSecret } from '../lib/crypto';
@@ -188,7 +187,7 @@ function telegramSender(worker: Worker): Sender {
       }
     },
     async sendMedia(chatId: string, file, caption: string) {
-      const buffer = fs.readFileSync(file.path);
+      const buffer = file.data;
       const form = new FormData();
       form.append('chat_id', chatId);
       if (caption) form.append('caption', caption.slice(0, 1024));

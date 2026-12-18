@@ -163,7 +163,7 @@ export async function logConnectionEvent(entry: {
 
 /* ------------------------------------------------------------------- schema */
 
-const SCHEMA = `
+const SCHEMA_TEMPLATE = `
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
@@ -243,11 +243,12 @@ CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
-  stored_name TEXT NOT NULL,
+  stored_name TEXT NOT NULL DEFAULT '',
   mime TEXT NOT NULL,
   size INTEGER NOT NULL,
   kind TEXT NOT NULL,
   sha256 TEXT,
+  content __BLOB__,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_files_user ON files(user_id, created_at);
@@ -338,3 +339,5 @@ CREATE TABLE IF NOT EXISTS access_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_access_created ON access_logs(created_at);
 `;
+
+const SCHEMA = SCHEMA_TEMPLATE.replace('__BLOB__', dialect === 'postgres' ? 'BYTEA' : 'BLOB');

@@ -1,8 +1,5 @@
-import fs from 'fs';
-import path from 'path';
 import { EventEmitter } from 'events';
 import { db, nowIso, newId, logError } from '../lib/db';
-import { FILES_DIR } from '../lib/config';
 
 /**
  * Dynamic command engine.
@@ -15,10 +12,10 @@ import { FILES_DIR } from '../lib/config';
  */
 
 export interface OutgoingFile {
-  path: string;
   name: string;
   mime: string;
   size: number;
+  data: Buffer;
 }
 
 export interface Sender {
@@ -177,11 +174,10 @@ function pickVariant(command: CommandRow, snap: Snapshot): { type: string; conte
 
 async function loadFile(userId: string, fileId: string | null): Promise<OutgoingFile | null> {
   if (!fileId) return null;
-  const row = await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(fileId, userId) as any;
-  if (!row) return null;
-  const filePath = path.join(FILES_DIR, row.stored_name);
-  if (!fs.existsSync(filePath)) return null;
-  return { path: filePath, name: row.name, mime: row.mime, size: row.size };
+  const row = (await db.prepare(`SELECT id,name,mime,size,content FROM files WHERE id=? AND user_id=?`).get(fileId, userId)) as any;
+  if (!row || !row.content) return null;
+  const data = Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content);
+  return { name: row.name, mime: row.mime, size: row.size, data };
 }
 
 async function recordMessage(entry: {

@@ -1,11 +1,10 @@
 import { Router } from 'express';
 import multer from 'multer';
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
 import { db, nowIso, newId, logError } from '../lib/db';
-import { FILES_DIR, UPLOAD_MAX, TELEGRAM_DOC_MAX, TELEGRAM_PHOTO_MAX, WHATSAPP_LIMITS } from '../lib/config';
+import { UPLOAD_MAX, TELEGRAM_DOC_MAX, TELEGRAM_PHOTO_MAX, WHATSAPP_LIMITS } from '../lib/config';
 
 const router = Router();
 
@@ -33,15 +32,11 @@ const ALLOWED: Record<string, { kind: string; mime: string }> = {
 
 const BLOCKED_EXT = new Set(['.exe', '.bat', '.cmd', '.sh', '.msi', '.dll', '.php', '.jar', '.apk', '.scr', '.com', '.vbs']);
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, FILES_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase();
-    cb(null, `${crypto.randomUUID()}${ext}`);
-  },
-});
+// Uploads are kept in the database (bytea/BLOB), so no host needs a disk or a
+// persistent volume: the database is the only stateful dependency.
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: UPLOAD_MAX, files: 1 } });
 
-const upload = multer({ storage, limits: { fileSize: UPLOAD_MAX, files: 1 } });
+const FILE_COLUMNS = 'id,user_id,name,mime,size,kind,sha256,created_at';
 
 function shape(row: any) {
   return {
@@ -94,7 +89,7 @@ router.get('/limits', (_req, res) => {
 
 router.get('/', async (req, res) => {
   const userId = (req as any).user.id;
-  const rows = (await db.prepare(`SELECT * FROM files WHERE user_id=? ORDER BY created_at DESC LIMIT 300`).all(userId)) as any[];
+  const rows = (await db.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE user_id=? ORDER BY created_at DESC LIMIT 300`).all(userId)) as any[];
   const totalBytes = rows.reduce((sum: number, row: any) => sum + row.size, 0);
   res.json({ files: rows.map(shape), totalBytes });
 });
@@ -110,32 +105,29 @@ router.post('/', async (req, res) => {
     if (!file) return res.status(400).json({ error: 'لم يصل أي ملف' });
 
     const ext = path.extname(file.originalname || '').toLowerCase();
-    const cleanup = () => fs.promises.unlink(file.path).catch(() => undefined);
 
     if (BLOCKED_EXT.has(ext)) {
-      void cleanup();
       return res.status(400).json({ error: 'هذا النوع من الملفات محجوب لأسباب أمنية' });
     }
     const allowed = ALLOWED[ext];
     if (!allowed) {
-      void cleanup();
       return res.status(400).json({ error: `نوع غير مدعوم: ${ext || 'بدون امتداد'}. الأنواع المدعومة: ${Object.keys(ALLOWED).join(', ')}` });
     }
 
     let digest = '';
     try {
-      digest = crypto.createHash('sha256').update(fs.readFileSync(file.path)).digest('hex');
+      digest = crypto.createHash('sha256').update(file.buffer).digest('hex');
     } catch (err: any) {
-      logError({ userId, source: 'file_hash', message: err?.message || String(err) });
+      await logError({ userId, source: 'file_hash', message: err?.message || String(err) });
     }
 
     const displayName = path.basename(file.originalname || `file${ext}`).slice(0, 120);
     const id = newId();
     await db.prepare(
-      `INSERT INTO files (id,user_id,name,stored_name,mime,size,kind,sha256,created_at) VALUES (?,?,?,?,?,?,?,?,?)`
-    ).run(id, userId, displayName, file.filename, allowed.mime, file.size, allowed.kind, digest, nowIso());
+      `INSERT INTO files (id,user_id,name,stored_name,mime,size,kind,sha256,content,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`
+    ).run(id, userId, displayName, '', allowed.mime, file.size, allowed.kind, digest, file.buffer, nowIso());
 
-    const row = await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(id, userId);
+    const row = await db.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id=? AND user_id=?`).get(id, userId);
     res.status(201).json({ file: shape(row) });
   });
 });
@@ -144,31 +136,29 @@ router.patch('/:id', async (req, res) => {
   const userId = (req as any).user.id;
   const parsed = z.object({ name: z.string().trim().min(1).max(120) }).safeParse(req.body || {});
   if (!parsed.success) return res.status(400).json({ error: 'اسم الملف غير صالح' });
-  const row = (await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
+  const row = (await db.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!row) return res.status(404).json({ error: 'الملف غير موجود' });
-  const ext = path.extname(row.stored_name);
+  const ext = path.extname(row.name);
   const name = parsed.data.name.includes('.') ? parsed.data.name : `${parsed.data.name}${ext}`;
   await db.prepare(`UPDATE files SET name=? WHERE id=? AND user_id=?`).run(name, row.id, userId);
-  const fresh = await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(row.id, userId);
+  const fresh = await db.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id=? AND user_id=?`).get(row.id, userId);
   res.json({ file: shape(fresh) });
 });
 
 router.delete('/:id', async (req, res) => {
   const userId = (req as any).user.id;
-  const row = (await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
+  const row = (await db.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!row) return res.status(404).json({ error: 'الملف غير موجود' });
   await db.prepare(`UPDATE commands SET file_id=NULL WHERE file_id=? AND user_id=?`).run(row.id, userId);
   await db.prepare(`DELETE FROM files WHERE id=? AND user_id=?`).run(row.id, userId);
-  fs.promises.unlink(path.join(FILES_DIR, row.stored_name)).catch(() => undefined);
   res.json({ ok: true });
 });
 
 router.get('/:id/raw', async (req, res) => {
   const userId = (req as any).user.id;
-  const row = (await db.prepare(`SELECT * FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
+  const row = (await db.prepare(`SELECT ${FILE_COLUMNS}, content FROM files WHERE id=? AND user_id=?`).get(req.params.id, userId)) as any;
   if (!row) return res.status(404).json({ error: 'الملف غير موجود' });
-  const filePath = path.join(FILES_DIR, row.stored_name);
-  if (!fs.existsSync(filePath)) return res.status(410).json({ error: 'الملف غير موجود على القرص' });
+  if (!row.content) return res.status(410).json({ error: 'محتوى الملف غير متوفر' });
 
   const inline = ['image/png', 'image/jpeg', 'image/webp', 'video/mp4', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'application/pdf'].includes(row.mime);
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -178,7 +168,7 @@ router.get('/:id/raw', async (req, res) => {
     'Content-Disposition',
     `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.name)}`
   );
-  fs.createReadStream(filePath).pipe(res);
+  res.send(Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content));
 });
 
 export default router;

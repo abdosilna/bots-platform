@@ -11,9 +11,13 @@ import { DATA_DIR } from './config';
  */
 function loadKey(): Buffer {
   if (process.env.SECRETS_KEY) {
-    const key = Buffer.from(process.env.SECRETS_KEY.trim(), 'hex');
-    if (key.length !== 32) throw new Error('SECRETS_KEY must be 32 bytes of hex (64 characters)');
-    return key;
+    const raw = process.env.SECRETS_KEY.trim();
+    // 64 hex characters are used as-is; any other non-empty value (for example
+    // a host-generated secret) is hashed to 32 bytes, so the platform can
+    // generate the value without knowing the format.
+    if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, 'hex');
+    if (raw.length < 16) throw new Error('SECRETS_KEY must be at least 16 characters');
+    return crypto.createHash('sha256').update(raw).digest();
   }
   const keyPath = path.join(DATA_DIR, 'secrets.key');
   if (fs.existsSync(keyPath)) {

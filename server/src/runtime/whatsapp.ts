@@ -1,4 +1,3 @@
-import fs from 'fs';
 import { db, nowIso, logError, logConnectionEvent } from '../lib/db';
 import { encryptSecret, decryptSecret } from '../lib/crypto';
 import { handleIncoming, Sender } from '../engine/commands';
@@ -300,7 +299,7 @@ function whatsappSender(sock: any): Sender {
       await sock.sendMessage(chatId, { text });
     },
     async sendMedia(chatId: string, file, caption: string) {
-      const buffer = fs.readFileSync(file.path);
+      const buffer = file.data;
       if (file.mime.startsWith('image/')) {
         await sock.sendMessage(chatId, { image: buffer, caption, mimetype: file.mime });
       } else if (file.mime.startsWith('video/')) {

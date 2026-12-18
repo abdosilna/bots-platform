@@ -38,8 +38,11 @@ app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 app.use(attachSession);
 
+// Deliberately does no database work and writes no rows: a keep-alive pinger
+// can hit this every ten minutes without touching storage or logs.
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, mode: RUNTIME_MODE, time: new Date().toISOString() });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, mode: RUNTIME_MODE });
 });
 
 // Public auth endpoints (signup, login, session, password reset) live here.
@@ -172,6 +175,20 @@ export async function startRuntime() {
   await syncWhatsAppConnections();
   // eslint-disable-next-line no-console
   console.log('[bots-platform] bot runtime started');
+
+  // Supervisor: after a cold start, a crash, or a host waking the service up,
+  // every bot and WhatsApp session that the database says should be live is
+  // brought back without a human. Cheap: it only queries statuses and skips
+  // anything already running.
+  const interval = setInterval(async () => {
+    try {
+      await syncTelegramBots();
+      await syncWhatsAppConnections();
+    } catch (error: any) {
+      await logError({ source: 'runtime_supervisor', message: error?.message || String(error), stack: error?.stack });
+    }
+  }, 60_000);
+  interval.unref?.();
 }
 
 if (require.main === module) {
