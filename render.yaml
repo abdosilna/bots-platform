@@ -1,11 +1,14 @@
 # Render Blueprint: one free web service running the API, the UI and the bot
-# worker in the same process (RUNTIME_MODE=all). No disk: uploads live in
-# PostgreSQL and WhatsApp session keys live in PostgreSQL, so nothing outside
-# the database needs to persist.
+# worker in the same process (RUNTIME_MODE=all), plus a free Render Postgres.
+# No disk: uploads live in PostgreSQL and WhatsApp session keys live in
+# PostgreSQL, so nothing outside the database needs to persist.
 #
-# DATABASE_URL is not in this file on purpose. Paste the Neon connection string
-# in the Render dashboard when prompted (sync: false means "ask me, do not store
-# it in the repo").
+# DATABASE_URL is injected from the database below, so no connection string is
+# stored in this file or typed anywhere.
+#
+# Note: a free Render Postgres expires 30 days after creation. For a permanent
+# database, point DATABASE_URL at a free Neon project instead (see
+# docs/DEPLOYMENT.md) - that is a change of one environment variable.
 services:
   - type: web
     name: bots-platform
@@ -31,4 +34,13 @@ services:
       - key: SECRETS_KEY
         generateValue: true
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: bots-platform-db
+          property: connectionString
+
+databases:
+  - name: bots-platform-db
+    plan: free
+    region: frankfurt
+    databaseName: botsplatform
+    user: botsplatform
