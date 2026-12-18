@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import { db, nowIso, newId, logError } from '../lib/db';
+import { parseActions, runActions } from './actions';
 
 /**
  * Dynamic command engine.
@@ -19,7 +20,10 @@ export interface OutgoingFile {
 }
 
 export interface Sender {
-  sendText(chatId: string, text: string): Promise<void>;
+  /** Returns the platform message id when the platform exposes one. */
+  sendText(chatId: string, text: string): Promise<{ messageId?: string } | void>;
+  /** Edit a message this bot already sent. Optional: not every platform has it. */
+  editText?(chatId: string, messageId: string, text: string): Promise<void>;
   sendMedia(chatId: string, file: OutgoingFile, caption: string): Promise<void>;
 }
 
@@ -46,6 +50,7 @@ export interface CommandRow {
   response_type: string;
   content: string;
   variants_json: string | null;
+  actions_json: string | null;
   permissions: string;
   file_id: string | null;
   enabled: number;
@@ -269,6 +274,32 @@ export async function handleIncoming(ctx: IncomingMessage, sender: Sender): Prom
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`
     ).run(newId(), ctx.userId, ctx.botId, command.id, ctx.platform, ctx.chatId, command.trigger, 'denied', 'owner only', Date.now() - started, nowIso());
     return { handled: false, commandId: command.id, trigger: command.trigger, reason: 'permission_denied' };
+  }
+
+  // Constrained actions (reply / edit the same reply) run through a fixed
+  // whitelist. No user-supplied code is ever evaluated.
+  const actions = parseActions((command as any).actions_json);
+  if (actions) {
+    try {
+      const result = await runActions(actions, ctx, sender, started);
+      await recordMessage({
+        userId: ctx.userId,
+        botId: ctx.botId,
+        platform: ctx.platform,
+        direction: 'out',
+        chatId: ctx.chatId,
+        text: result.text,
+        status: 'ok',
+      });
+      await db.prepare(
+        `INSERT INTO command_executions (id,user_id,bot_id,command_id,platform,chat_id,trigger,status,error,latency_ms,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+      ).run(newId(), ctx.userId, ctx.botId, command.id, ctx.platform, ctx.chatId, command.trigger, 'success', null, Date.now() - started, nowIso());
+      return { handled: true, commandId: command.id, trigger: command.trigger };
+    } catch (error: any) {
+      logError({ userId: ctx.userId, botId: ctx.botId, platform: ctx.platform, source: 'actions', message: error?.message || String(error) });
+      // Fall through to the plain static reply so the bot still answers.
+    }
   }
 
   const variant = pickVariant(command, snap);

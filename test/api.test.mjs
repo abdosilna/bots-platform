@@ -97,6 +97,16 @@ function startFakeTelegram() {
           telegram.sent.push({ token, method, chat_id: payload.chat_id, text: payload.text });
           return reply({ ok: true, result: { message_id: telegram.sent.length } });
         }
+        if (method === 'editMessageText') {
+          let payload = {};
+          try {
+            payload = JSON.parse(body);
+          } catch {
+            payload = {};
+          }
+          telegram.sent.push({ token, method, chat_id: payload.chat_id, message_id: payload.message_id, text: payload.text });
+          return reply({ ok: true, result: { message_id: payload.message_id } });
+        }
         if (method === 'sendPhoto' || method === 'sendDocument' || method === 'sendVideo' || method === 'sendAudio') {
           telegram.sent.push({ token, method, body: body.slice(0, 200) });
           return reply({ ok: true, result: { message_id: telegram.sent.length } });
@@ -548,6 +558,49 @@ test('whatsapp: the connection list returns real fields, not empty objects', asy
   assert.equal(connection.status, 'error');
   assert.equal(connection.lastError, 'Connection Closed');
   assert.ok(connection.createdAt, 'createdAt is present so the card can show a date');
+});
+
+test('actions: reply then edit the same message with the measured latency, no user code runs', async () => {
+  const client = makeClient();
+  await client.signup('actions@example.com');
+  const token = uniqueToken();
+  const bot = (await client.call('/api/telegram/bots', { method: 'POST', body: { token } })).data.bot;
+  await client.call(`/api/telegram/bots/${bot.id}/start`, { method: 'POST' });
+
+  const plain = await client.call('/api/commands', { method: 'POST', body: { trigger: 'hello', platform: 'telegram', content: 'static reply unchanged' } });
+  assert.ok(plain.status === 200 || plain.status === 201);
+
+  const withActions = await client.call('/api/commands', { method: 'POST', body: { trigger: 'ping2', platform: 'telegram', content: 'fallback' } });
+  assert.ok(withActions.data && withActions.data.command, 'command created');
+  const Database = (await import('better-sqlite3')).default;
+  const db = new Database(path.join(dataDir, 'platform.db'));
+  db.prepare('UPDATE commands SET actions_json=? WHERE id=?').run(
+    JSON.stringify([
+      { type: 'reply', text: '🏓 Pong!' },
+      { type: 'edit', text: '🏓 Pong!\n\n✅ البوت يعمل بنجاح\n⚡ زمن الاستجابة: {{latency}}ms\n🤖 الحالة: Online' },
+    ]),
+    withActions.data.command.id
+  );
+  db.close();
+
+  telegram.sent.length = 0;
+  pushUpdate('/ping2');
+  await waitFor(() => telegram.sent.some((entry) => entry.method === 'editMessageText'), 8000);
+
+  const first = telegram.sent.find((entry) => entry.method === 'sendMessage');
+  const edited = telegram.sent.find((entry) => entry.method === 'editMessageText');
+  assert.equal(first.text, '🏓 Pong!', 'the first message is the short reply');
+  assert.ok(edited, 'the same message is then edited');
+  assert.equal(edited.message_id, 1, 'the edit targets the message that was just sent');
+  assert.match(edited.text, /زمن الاستجابة: \d+ms/, 'the measured latency is filled in by the server');
+  assert.match(edited.text, /Online/);
+  assert.ok(!edited.text.includes('{{'), 'no template token is left unresolved');
+
+  telegram.sent.length = 0;
+  pushUpdate('/hello');
+  await waitFor(() => telegram.sent.some((entry) => entry.method === 'sendMessage'), 8000);
+  const staticReply = telegram.sent.find((entry) => entry.method === 'sendMessage');
+  assert.equal(staticReply.text, 'static reply unchanged', 'commands without actions keep the static behaviour');
 });
 
 test('rate limiting kicks in on repeated login attempts', async () => {

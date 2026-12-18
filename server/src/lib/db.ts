@@ -34,6 +34,15 @@ export async function initDb(): Promise<void> {
     await pool.query('SELECT 1');
   }
   await db.exec(SCHEMA);
+  // Additive migrations for databases created before a column existed. Each is
+  // idempotent: the error on an existing column is expected and ignored.
+  for (const statement of ['ALTER TABLE commands ADD COLUMN actions_json TEXT']) {
+    try {
+      await db.exec(statement);
+    } catch {
+      /* column already there */
+    }
+  }
 }
 
 export async function closeDb(): Promise<void> {
@@ -269,6 +278,7 @@ CREATE TABLE IF NOT EXISTS commands (
   response_type TEXT NOT NULL DEFAULT 'text',
   content TEXT NOT NULL DEFAULT '',
   variants_json TEXT,
+  actions_json TEXT,
   permissions TEXT NOT NULL DEFAULT 'everyone',
   file_id TEXT REFERENCES files(id) ON DELETE SET NULL,
   enabled INTEGER NOT NULL DEFAULT 1,

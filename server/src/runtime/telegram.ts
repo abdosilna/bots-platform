@@ -182,9 +182,19 @@ function telegramSender(worker: Worker): Sender {
   return {
     async sendText(chatId: string, text: string) {
       const chunks = chunkText(text);
+      let messageId: string | undefined;
       for (const chunk of chunks) {
-        await telegramApi(worker.token, 'sendMessage', { chat_id: chatId, text: chunk, disable_web_page_preview: false });
+        const result: any = await telegramApi(worker.token, 'sendMessage', { chat_id: chatId, text: chunk, disable_web_page_preview: false });
+        if (messageId === undefined && result?.message_id !== undefined) messageId = String(result.message_id);
       }
+      return { messageId };
+    },
+    async editText(chatId: string, messageId: string, text: string) {
+      await telegramApi(worker.token, 'editMessageText', {
+        chat_id: chatId,
+        message_id: Number(messageId),
+        text: text.slice(0, 4096),
+      });
     },
     async sendMedia(chatId: string, file, caption: string) {
       const buffer = file.data;
