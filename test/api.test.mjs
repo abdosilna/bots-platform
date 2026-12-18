@@ -28,6 +28,7 @@ const telegram = {
   updates: [],
   nextUpdateId: 1,
   sent: [],
+  activeToken: null,
   failText: null,
   server: null,
   port: 0,
@@ -69,6 +70,9 @@ function startFakeTelegram() {
         if (!known) return reply({ ok: false, description: 'Unauthorized' }, 401);
 
         if (method === 'getMe') {
+          // Only the most recently started bot receives updates, so a bot left
+          // polling from an earlier test cannot answer a later test's message.
+          telegram.activeToken = token;
           const id = Number(token.split(':')[0]);
           const username = `test_bot_${id}`;
           return reply({ ok: true, result: { id, is_bot: true, first_name: 'بوت الاختبار', username } });
@@ -81,6 +85,9 @@ function startFakeTelegram() {
             payload = {};
           }
           const offset = Number(payload.offset || 0);
+          // Each update is delivered to one bot only. Without this, a bot left
+          // polling from an earlier test answers a later test's message.
+          if (telegram.activeToken && token !== telegram.activeToken) return reply({ ok: true, result: [] });
           const pending = telegram.updates.filter((update) => update.update_id >= offset);
           return reply({ ok: true, result: pending });
         }
