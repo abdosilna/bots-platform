@@ -21,6 +21,10 @@ import { EXPOSE_RESET_TOKEN } from '../lib/config';
 
 const router = Router();
 
+function isSecureRequest(req: any): boolean {
+  return Boolean(req.secure) || req.get('x-forwarded-proto') === 'https';
+}
+
 const emailSchema = z.string().trim().min(5).max(200).email();
 const nameSchema = z.string().trim().min(2).max(60);
 
@@ -62,7 +66,7 @@ router.post('/signup', rateLimit('signup', 30, 60 * 60_000), async (req, res) =>
   ).run(id, normalized, displayName, hashPassword(password), phoneFp, timestamp, timestamp, timestamp);
 
   const session = await createSession(id, req.ip ?? null, req.get('user-agent') ?? null);
-  setSessionCookie(res, session.token);
+  setSessionCookie(res, session.token, isSecureRequest(req));
   await logAccess({ userId: id, action: 'signup', ip: req.ip });
   const user = (await db.prepare(`SELECT * FROM users WHERE id=?`).get(id)) as any;
   return res.status(201).json({ user: publicUser(user), csrf: session.csrf });
@@ -77,7 +81,7 @@ router.post('/login', rateLimit('login', 12, 60_000), async (req, res) => {
     return res.status(401).json({ error: result.error });
   }
   const session = await createSession(result.user.id, req.ip ?? null, req.get('user-agent') ?? null);
-  setSessionCookie(res, session.token);
+  setSessionCookie(res, session.token, isSecureRequest(req));
   await logAccess({ userId: result.user.id, action: 'login', ip: req.ip });
   return res.json({ user: publicUser(result.user), csrf: session.csrf });
 });

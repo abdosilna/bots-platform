@@ -36,7 +36,12 @@ export const RUNS_RUNTIME = RUNTIME_MODE !== 'web';
 
 // Local installs need a usable password reset without an SMTP server: the
 // reset token is returned in the API response when this is on.
-export const EXPOSE_RESET_TOKEN = process.env.EXPOSE_RESET_TOKEN !== '0';
+// Off unless explicitly enabled. Returning a reset token in an API response is
+// an account-takeover vector, so a deployment that forgets to set this must not
+// inherit the local-development behaviour.
+export const EXPOSE_RESET_TOKEN = process.env.EXPOSE_RESET_TOKEN === '1';
+
+export const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
 export const TELEGRAM_MAX_TEXT = 4096;
 export const TELEGRAM_PHOTO_MAX = 10 * 1024 * 1024;
@@ -49,7 +54,10 @@ export const WHATSAPP_LIMITS = {
   document: 100 * 1024 * 1024,
 };
 
-export const UPLOAD_MAX = 100 * 1024 * 1024;
+// Uploads are held in memory and then written to the database, so the cap is a
+// memory ceiling, not just a policy. Override per deployment.
+export const UPLOAD_MAX = Math.max(1, Number(process.env.UPLOAD_MAX_MB || 25)) * 1024 * 1024;
+export const USER_STORAGE_QUOTA = Math.max(1, Number(process.env.USER_STORAGE_QUOTA_MB || 200)) * 1024 * 1024;
 
 for (const dir of [DATA_DIR, FILES_DIR, WA_DIR]) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

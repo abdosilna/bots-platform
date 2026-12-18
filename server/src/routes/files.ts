@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import path from 'path';
 import { z } from 'zod';
 import { db, nowIso, newId, logError } from '../lib/db';
-import { UPLOAD_MAX, TELEGRAM_DOC_MAX, TELEGRAM_PHOTO_MAX, WHATSAPP_LIMITS } from '../lib/config';
+import { UPLOAD_MAX, USER_STORAGE_QUOTA, TELEGRAM_DOC_MAX, TELEGRAM_PHOTO_MAX, WHATSAPP_LIMITS } from '../lib/config';
 
 const router = Router();
 
@@ -94,7 +94,14 @@ router.get('/', async (req, res) => {
   res.json({ files: rows.map(shape), totalBytes });
 });
 
-router.post('/', async (req, res) => {
+router.post('/', (req, res, next) => {
+  // Reject before buffering anything when the client declares an oversized body.
+  const declared = Number(req.get('content-length') || 0);
+  if (declared > UPLOAD_MAX + 64 * 1024) {
+    return res.status(413).json({ error: `حجم الملف يتجاوز الحد الأقصى (${Math.round(UPLOAD_MAX / 1024 / 1024)} ميغابايت)` });
+  }
+  next();
+}, async (req, res) => {
   const userId = (req as any).user.id;
   upload.single('file')(req, res, async (error: any) => {
     if (error) {
@@ -112,6 +119,13 @@ router.post('/', async (req, res) => {
     const allowed = ALLOWED[ext];
     if (!allowed) {
       return res.status(400).json({ error: `نوع غير مدعوم: ${ext || 'بدون امتداد'}. الأنواع المدعومة: ${Object.keys(ALLOWED).join(', ')}` });
+    }
+
+    const used = (await db.prepare(`SELECT COALESCE(SUM(size),0) AS total FROM files WHERE user_id=?`).get(userId)) as any;
+    if (Number(used?.total || 0) + file.size > USER_STORAGE_QUOTA) {
+      return res.status(413).json({
+        error: `تجاوزت مساحة التخزين المتاحة (${Math.round(USER_STORAGE_QUOTA / 1024 / 1024)} ميغابايت). احذف ملفات قديمة أو ارفع ملفاً أصغر`,
+      });
     }
 
     let digest = '';

@@ -112,6 +112,20 @@ function parseCookies(header: string | undefined): Record<string, string> {
 function setupWebSocket(server: http.Server) {
   const wss = new WebSocketServer({ server, path: '/ws' });
   wss.on('connection', async (socket, req) => {
+    // Only same-origin pages may open the feed, so a foreign page cannot ride a
+    // logged-in cookie.
+    const origin = req.headers.origin;
+    if (origin) {
+      try {
+        if (new URL(origin).host !== req.headers.host) {
+          socket.close(4003, 'origin not allowed');
+          return;
+        }
+      } catch {
+        socket.close(4003, 'origin not allowed');
+        return;
+      }
+    }
     const cookies = parseCookies(req.headers.cookie);
     const loaded = await loadSession(cookies[SESSION_COOKIE]);
     if (!loaded) {

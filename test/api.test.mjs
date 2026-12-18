@@ -562,3 +562,146 @@ test('cold start: bots resume polling from the database after a restart', async 
   const sameBot = status.data.bots.find((row) => row.id === bot.id);
   assert.equal(sameBot.status, 'connected');
 });
+
+/* ------------------------------------------------- hardened production-ish server */
+
+async function startHardenedServer() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bots-platform-hardened-'));
+  const port = 4900 + Math.floor(Math.random() * 80);
+  const url = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [path.join(ROOT, 'dist-server', 'server.js')], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      DATA_DIR: dir,
+      TELEGRAM_API_BASE: `http://127.0.0.1:${telegram.port}`,
+      WA_RUNTIME: 'off',
+      EXPOSE_RESET_TOKEN: '0',
+      UPLOAD_MAX_MB: '1',
+      USER_STORAGE_QUOTA_MB: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const started = Date.now();
+  for (;;) {
+    try {
+      const response = await fetch(`${url}/api/health`);
+      if (response.ok) break;
+    } catch {
+      /* not up */
+    }
+    if (Date.now() - started > 20000) throw new Error('hardened server did not start');
+    await sleep(200);
+  }
+  return { child, url, dir };
+}
+
+test('hardening: reset token is never returned unless explicitly enabled', async () => {
+  const { child, url, dir } = await startHardenedServer();
+  try {
+    let cookie = '';
+    const call = async (pathname, options = {}) => {
+      const headers = { ...(options.headers || {}) };
+      if (cookie) headers.cookie = cookie;
+      let body;
+      if (options.body !== undefined) {
+        headers['content-type'] = 'application/json';
+        body = JSON.stringify(options.body);
+      }
+      const response = await fetch(`${url}${pathname}`, { method: options.method || 'GET', headers, body });
+      const setCookie = response.headers.get('set-cookie');
+      if (setCookie) cookie = setCookie.split(';')[0];
+      const text = await response.text();
+      return { status: response.status, data: text ? JSON.parse(text) : {} };
+    };
+
+    const signup = await call('/api/auth/signup', { method: 'POST', body: { email: 'hard@example.com', password: 'StrongPass123', displayName: 'مستخدم' } });
+    assert.equal(signup.status, 201);
+
+    const reset = await call('/api/auth/password/reset/request', { method: 'POST', body: { email: 'hard@example.com' } });
+    assert.equal(reset.status, 200);
+    assert.equal(reset.data.resetToken, undefined, 'no token in the response when the flag is off');
+    assert.equal(reset.data.expiresInMinutes, undefined);
+    assert.ok(reset.data.message, 'still gives the neutral message');
+
+    const unknown = await call('/api/auth/password/reset/request', { method: 'POST', body: { email: 'nobody@example.com' } });
+    assert.equal(unknown.status, 200);
+    assert.equal(unknown.data.message, reset.data.message, 'same answer for unknown emails: no account enumeration');
+  } finally {
+    child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hardening: upload size cap and per-user storage quota are enforced', async () => {
+  const { child, url, dir } = await startHardenedServer();
+  try {
+    let cookie = '';
+    let csrf = null;
+    const signup = await fetch(`${url}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'quota@example.com', password: 'StrongPass123', displayName: 'مستخدم' }),
+    });
+    cookie = (signup.headers.get('set-cookie') || '').split(';')[0];
+    const payload = await signup.json();
+    csrf = payload.csrf;
+
+    const send = async (bytes, name) => {
+      const form = new FormData();
+      form.append('file', new Blob([Buffer.alloc(bytes)], { type: 'application/pdf' }), name);
+      const response = await fetch(`${url}/api/files`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf }, body: form });
+      return { status: response.status, data: await response.json() };
+    };
+
+    const tooBig = await send(1_500_000, 'big.pdf');
+    assert.equal(tooBig.status, 413, 'file above the 1 MB cap refused');
+
+    const first = await send(600_000, 'one.pdf');
+    assert.equal(first.status, 201);
+
+    const overQuota = await send(600_000, 'two.pdf');
+    assert.equal(overQuota.status, 413, 'second file would exceed the 1 MB quota');
+    assert.match(overQuota.data.error, /التخزين/);
+  } finally {
+    child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hardening: session cookie is marked Secure behind TLS', async () => {
+  const { child, url, dir } = await startHardenedServer();
+  try {
+    const response = await fetch(`${url}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+      body: JSON.stringify({ email: 'secure@example.com', password: 'StrongPass123', displayName: 'مستخدم' }),
+    });
+    const setCookie = response.headers.get('set-cookie') || '';
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /Secure/i, 'cookie carries Secure when the request arrived over https');
+    assert.match(setCookie, /SameSite=Lax/i);
+  } finally {
+    child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hardening: a reset token can be used once only', async () => {
+  const client = makeClient();
+  await client.signup('once@example.com', 'StrongPass123');
+
+  const anonymous = makeClient();
+  const request = await anonymous.call('/api/auth/password/reset/request', { method: 'POST', body: { email: 'once@example.com' } });
+  assert.ok(request.data.resetToken);
+
+  const first = await anonymous.call('/api/auth/password/reset/confirm', { method: 'POST', body: { token: request.data.resetToken, password: 'SecondPass123' } });
+  assert.equal(first.status, 200);
+
+  const replay = await anonymous.call('/api/auth/password/reset/confirm', { method: 'POST', body: { token: request.data.resetToken, password: 'ThirdPass123' } });
+  assert.equal(replay.status, 400, 'the same token cannot be replayed');
+
+  const login = await makeClient().login('once@example.com', 'SecondPass123');
+  assert.equal(login.status, 200);
+});

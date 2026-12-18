@@ -49,7 +49,7 @@ export async function loadSession(token: string | undefined | null) {
   if (!token) return null;
   const row = (await db
     .prepare(
-      `SELECT s.id AS sid, s.csrf_token, s.expires_at, s.revoked_at, u.*
+      `SELECT s.id AS sid, s.csrf_token, s.expires_at, s.revoked_at, s.last_seen_at, u.*
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
     )
@@ -57,7 +57,12 @@ export async function loadSession(token: string | undefined | null) {
   if (!row) return null;
   if (row.revoked_at) return null;
   if (new Date(row.expires_at).getTime() < Date.now()) return null;
-  await db.prepare(`UPDATE sessions SET last_seen_at=? WHERE id=?`).run(nowIso(), row.sid);
+  // Touch the session at most every five minutes: a write per request is pure
+  // load on a managed database.
+  const lastSeen = row.last_seen_at ? new Date(row.last_seen_at).getTime() : 0;
+  if (Date.now() - lastSeen > 5 * 60_000) {
+    await db.prepare(`UPDATE sessions SET last_seen_at=? WHERE id=?`).run(nowIso(), row.sid);
+  }
   return { session: { id: row.sid, csrf: row.csrf_token }, user: publicUser(row) };
 }
 
@@ -66,11 +71,11 @@ export async function revokeSession(token: string | undefined | null) {
   await db.prepare(`UPDATE sessions SET revoked_at=? WHERE token_hash=?`).run(nowIso(), sha256(token));
 }
 
-export function setSessionCookie(res: Response, token: string) {
+export function setSessionCookie(res: Response, token: string, secure = false) {
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: false, // local install over http; set SECURE_COOKIES=1 behind TLS
+    secure,
     maxAge: SESSION_TTL_DAYS * 86400_000,
     path: '/',
   });

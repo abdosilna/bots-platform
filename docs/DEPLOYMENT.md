@@ -29,7 +29,7 @@ No account is created by me anywhere.
 | `RUNTIME_MODE` | `render.yaml` | `all` |
 | `HOST` | `render.yaml` | `0.0.0.0` |
 | `DATA_DIR` | `render.yaml` | `/tmp/data` (only the fallback encryption key would land here; `SECRETS_KEY` is set, so nothing important does) |
-| `EXPOSE_RESET_TOKEN` | `render.yaml` | `0` |
+| `EXPOSE_RESET_TOKEN` | `render.yaml` | `0` (default is off; only local development sets `1`) |
 | `WA_RUNTIME` | `render.yaml` | `on` |
 | `SECRETS_KEY` | Render, generated | Encrypts Telegram tokens and WhatsApp session keys. Never rotate it: changing it orphans every stored credential |
 | `DATABASE_URL` | him, in the dashboard | Neon connection string, `sync: false` so it is never in the repo |
@@ -40,6 +40,14 @@ No account is created by me anywhere.
 - **Keep-alive.** An external pinger (UptimeRobot or cron-job.org, free) on `/api/health` every 10 minutes keeps the service awake. `/api/health` does no database work and writes no rows, so the pings are cheap. Render's 750 free instance hours per month is about 31 days, so one always-on service fits inside the allowance.
 - **No disk.** Uploads go to Postgres, so a redeploy cannot lose them.
 - **Free Postgres on Render expires after 30 days**, which is why the database lives on Neon instead.
+
+## Security posture checked before launch
+
+- Reset tokens are never returned by the API unless `EXPOSE_RESET_TOKEN=1`, which no deployment sets. The request answer is identical for known and unknown emails, tokens are stored hashed, expire in 30 minutes and work once.
+- The session cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` whenever the request arrived over https. Session tokens are stored as SHA-256 hashes, capped at 20 per user, revoked on password change and on reset.
+- `SECRETS_KEY` is required in production; the server refuses to boot without it rather than silently generating a key on ephemeral disk.
+- Uploads: 25 MB per file by default, 200 MB per user, checked against the declared Content-Length before buffering and against the stored total before insert.
+- The WebSocket feed rejects a foreign Origin, so another site cannot ride a logged-in cookie.
 
 ## Limits to expect
 

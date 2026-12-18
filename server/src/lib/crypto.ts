@@ -19,6 +19,11 @@ function loadKey(): Buffer {
     if (raw.length < 16) throw new Error('SECRETS_KEY must be at least 16 characters');
     return crypto.createHash('sha256').update(raw).digest();
   }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'SECRETS_KEY must be set in production: without it the encryption key would be generated on ephemeral disk and every stored bot token and WhatsApp session would become unreadable after a redeploy'
+    );
+  }
   const keyPath = path.join(DATA_DIR, 'secrets.key');
   if (fs.existsSync(keyPath)) {
     const key = Buffer.from(fs.readFileSync(keyPath, 'utf8').trim(), 'hex');
