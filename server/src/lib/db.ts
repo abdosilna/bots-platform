@@ -96,6 +96,12 @@ export const db = {
 
 /** Postgres LIKE is case-sensitive; SQLite LIKE is not. Keep search behaviour
  *  identical across both engines. */
+/** True when the error is a unique-constraint violation on either engine. */
+export function isUniqueViolation(error: any): boolean {
+  const code = String(error?.code || '');
+  return code === '23505' || code.includes('SQLITE_CONSTRAINT');
+}
+
 export const likeOperator = dialect === 'postgres' ? 'ILIKE' : 'LIKE';
 
 export function nowIso(): string {

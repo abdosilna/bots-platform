@@ -1,11 +1,11 @@
-import { Router } from 'express';
+import { createRouter } from '../lib/router';
 import { z } from 'zod';
 import { db, nowIso, newId, logError, logConnectionEvent } from '../lib/db';
 import { encryptSecret, maskSecret } from '../lib/crypto';
 import { telegramGetMe, startTelegramBot, stopTelegramBot, isRunning } from '../runtime/telegram';
 import { invalidate } from '../engine/commands';
 
-const router = Router();
+const router = createRouter();
 const MAX_TELEGRAM_BOTS = 10;
 const TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 

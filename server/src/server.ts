@@ -157,6 +157,10 @@ export function createServer() {
   return { server, wss };
 }
 
+process.on('unhandledRejection', (reason: any) => {
+  void logError({ source: 'unhandled_rejection', message: reason?.message || String(reason), stack: reason?.stack });
+});
+
 async function main() {
   await initDb();
   if (!RUNS_API) {

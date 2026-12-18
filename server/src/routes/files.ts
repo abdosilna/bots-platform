@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { createRouter } from '../lib/router';
 import multer from 'multer';
 import crypto from 'crypto';
 import path from 'path';
@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { db, nowIso, newId, logError } from '../lib/db';
 import { UPLOAD_MAX, USER_STORAGE_QUOTA, TELEGRAM_DOC_MAX, TELEGRAM_PHOTO_MAX, WHATSAPP_LIMITS } from '../lib/config';
 
-const router = Router();
+const router = createRouter();
 
 const ALLOWED: Record<string, { kind: string; mime: string }> = {
   '.png': { kind: 'image', mime: 'image/png' },

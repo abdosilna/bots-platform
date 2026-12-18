@@ -1,10 +1,10 @@
-import { Router } from 'express';
+import { createRouter } from '../lib/router';
 import { z } from 'zod';
 import { db, nowIso, newId, logError, logConnectionEvent } from '../lib/db';
 import { startWhatsApp, stopWhatsApp, isWhatsAppRunning, whatsappAvailable } from '../runtime/whatsapp';
 import { invalidate } from '../engine/commands';
 
-const router = Router();
+const router = createRouter();
 const MAX_WHATSAPP = 5;
 
 async function shape(row: any) {

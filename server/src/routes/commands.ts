@@ -1,10 +1,10 @@
-import { Router } from 'express';
+import { createRouter } from '../lib/router';
 import { z } from 'zod';
-import { db, nowIso, newId } from '../lib/db';
+import { db, nowIso, newId, isUniqueViolation } from '../lib/db';
 import { normalizeTrigger, invalidate, previewCommand } from '../engine/commands';
 import { TELEGRAM_DOC_MAX, TELEGRAM_PHOTO_MAX, WHATSAPP_LIMITS } from '../lib/config';
 
-const router = Router();
+const router = createRouter();
 
 const RESPONSE_TYPES = ['text', 'auto', 'image', 'file', 'video', 'audio', 'link', 'template', 'multi'] as const;
 const TRIGGER_RE = /^[\p{L}\p{N}_-]{1,32}$/u;
@@ -150,7 +150,7 @@ router.post('/', async (req, res) => {
       nowIso()
     );
   } catch (error: any) {
-    if (String(error?.code || '').includes('SQLITE_CONSTRAINT')) return conflict(res);
+    if (isUniqueViolation(error)) return conflict(res);
     throw error;
   }
   invalidate(userId, data.botScope === '*' ? null : data.botScope);
@@ -226,7 +226,7 @@ router.patch('/:id', async (req, res) => {
       userId
     );
   } catch (error: any) {
-    if (String(error?.code || '').includes('SQLITE_CONSTRAINT')) return conflict(res);
+    if (isUniqueViolation(error)) return conflict(res);
     throw error;
   }
   invalidate(userId, null);

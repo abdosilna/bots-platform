@@ -1,7 +1,7 @@
-import { Router } from 'express';
+import { createRouter } from '../lib/router';
 import { db } from '../lib/db';
 
-const router = Router();
+const router = createRouter();
 
 const TYPES = ['messages', 'executions', 'connections', 'errors', 'access'] as const;
 

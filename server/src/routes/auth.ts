@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { createRouter } from '../lib/router';
 import { z } from 'zod';
 import { db, nowIso, newId, logAccess } from '../lib/db';
 import {
@@ -19,7 +19,7 @@ import {
 import { fingerprint, randomToken, sha256, verifyPassword } from '../lib/crypto';
 import { EXPOSE_RESET_TOKEN } from '../lib/config';
 
-const router = Router();
+const router = createRouter();
 
 function isSecureRequest(req: any): boolean {
   return Boolean(req.secure) || req.get('x-forwarded-proto') === 'https';
